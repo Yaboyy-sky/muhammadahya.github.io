@@ -1980,16 +1980,27 @@
       const durationRef      = useRef(null);
       const lastTipRef       = useRef(null);
       const rainActiveRef    = useRef(false);
-      // Refs untuk durasi simulasi
-      const simDurRef        = useRef(0);  // detik simulasi terakumulasi
-      const realStartRef     = useRef(0);  // Date.now() saat timer durasi dimulai
-      // Ref untuk intensitas 5-menit: snapshot menit terakhir yang sudah dihitung
-      const lastIntMinRef    = useRef(-1); // menit terakhir yang sudah masuk jendela 5-mnt
+      // Refs untuk durasi simulasi (Mode 1)
+      const simDurRef        = useRef(0);
+      // Ref untuk intensitas 5-menit (Mode 1): snapshot menit terakhir yang sudah dihitung
+      const lastIntMinRef    = useRef(-1);
       // Ref untuk barData agar bisa dibaca di dalam interval tanpa stale closure
       const barDataRef       = useRef([]);
       // Ref untuk menyimpan index menit pertama yang ada tipnya (Mode 1)
       const firstTipMinRef   = useRef(-1);
       const lastTipMinRef    = useRef(-1);
+
+      // Refs untuk SATU jam simulasi (Mode 2)
+      const simTimeRef          = useRef(0);    // simTime dalam detik simulasi
+      const mmAkumRef           = useRef(0);    // akumulasi curah hujan (mm)
+      const firstTipSimTimeRef  = useRef(null); // simTime saat tip pertama
+      const closedMinRef        = useRef(0);    // menit simulasi yang sudah ditutup
+      const curMinMmRef         = useRef(0);    // curah (mm) di menit simulasi yang sedang berjalan
+      const intensityRef        = useRef(intensity);
+      const simSpeedRef         = useRef(simSpeed);
+
+      useEffect(() => { intensityRef.current = intensity; }, [intensity]);
+      useEffect(() => { simSpeedRef.current = simSpeed; }, [simSpeed]);
 
       // ── computed ──
       const totalMm   = tips * MM_PER_TIP;
@@ -2041,6 +2052,14 @@
         lastIntMinRef.current  = -1;
         firstTipMinRef.current = -1;
         lastTipMinRef.current  = -1;
+
+        // Reset Mode 2 single clock refs
+        simTimeRef.current         = 0;
+        mmAkumRef.current          = 0;
+        firstTipSimTimeRef.current = null;
+        closedMinRef.current       = 0;
+        curMinMmRef.current        = 0;
+
         setReplayRunning(false);
         setSimRunning(false);
         setReplayDone(false);
@@ -2146,54 +2165,79 @@
         setReplayRunning(false);
       };
 
-      // ── MODE 2: Simulasi ──────────────────────────────────────
-      // Durasi = detik nyata × pengali kecepatan
-      // Intensitas: snapshot tiap 5 menit-simulasi
-      const simMinRef   = useRef(0);
-      const simClockRef = useRef(0);
-      const realDurRef  = useRef(0); // akumulasi detik nyata
-
+      // ── MODE 2: Simulasi (SATU Jam Simulasi) ───────────────────
       const startSim = () => {
-        if (intensity <= 0) return;
-        const msPerTip   = (MM_PER_TIP / (intensity / 3600)) / simSpeed * 1000;
-        const SIM_MIN_MS = (60 / simSpeed) * 1000; // real ms per 1 sim-minute
-        rainActiveRef.current = true;
         setSimRunning(true);
-
-        // Duration counter: detik nyata × simSpeed
-        clearInterval(durationRef.current);
-        durationRef.current = setInterval(() => {
-          realDurRef.current  += 1;
-          const simSec = realDurRef.current * simSpeed;
-          simDurRef.current   = simSec;
-          setDurationSec(simSec);
-        }, 1000);
-
-        simClockRef.current = 0;
         let lastTick = Date.now();
 
+        clearInterval(intervalRef.current);
         intervalRef.current = setInterval(() => {
-          const now2  = Date.now();
-          const delta = now2 - lastTick;
-          lastTick    = now2;
-          simClockRef.current += delta;
+          const now = Date.now();
+          const dt = (now - lastTick) / 1000;
+          lastTick = now;
+          if (dt <= 0) return;
 
-          if (simClockRef.current >= SIM_MIN_MS) {
-            simClockRef.current -= SIM_MIN_MS;
-            const prevMin = simMinRef.current;
-            simMinRef.current++;
-            // Snapshot intensitas tiap 5 menit-sim
-            updateIntensitySnapshot(prevMin);
+          const spd = simSpeedRef.current;
+          const dtSim = dt * spd;
+          simTimeRef.current += dtSim;
+          const simTime = simTimeRef.current;
+
+          // Tip: mmAkum += (intensitas / 3600) * dtSim; while (mmAkum >= MM_PER_TIP) { fireTip(); mmAkum -= MM_PER_TIP; }
+          const intens = intensityRef.current;
+          mmAkumRef.current += (intens / 3600) * dtSim;
+
+          let newTips = 0;
+          while (mmAkumRef.current >= MM_PER_TIP) {
+            mmAkumRef.current -= MM_PER_TIP;
+            if (firstTipSimTimeRef.current === null) {
+              firstTipSimTimeRef.current = simTime;
+            }
+            curMinMmRef.current = +(curMinMmRef.current + MM_PER_TIP).toFixed(4);
+            newTips++;
           }
 
-          fireTip(simMinRef.current);
-        }, Math.max(16, Math.round(msPerTip)));
+          if (newTips > 0) {
+            setTips(prev => prev + newTips);
+            setLastTipTime(Date.now());
+            rainActiveRef.current = true;
+          }
+
+          // Menit simulasi: while (simTime >= (menitSelesai + 1) * 60)
+          let barUpdated = false;
+          let updatedBars = [...barDataRef.current];
+
+          while (simTime >= (closedMinRef.current + 1) * 60) {
+            const val = curMinMmRef.current;
+            curMinMmRef.current = 0;
+            updatedBars.push(val);
+            closedMinRef.current++;
+            barUpdated = true;
+
+            if (closedMinRef.current % INTENSITY_WINDOW_MIN === 0) {
+              const slice5 = updatedBars.slice(-INTENSITY_WINDOW_MIN);
+              const sumMm = slice5.reduce((a, b) => a + b, 0);
+              const snap = (sumMm / INTENSITY_WINDOW_MIN) * 60;
+              setCurIntensity(snap);
+            }
+          }
+
+          if (barUpdated) {
+            barDataRef.current = updatedBars;
+            setBarData(updatedBars);
+          }
+
+          // Durasi hujan = simTime - simTime saat tip pertama (0 sebelum tip pertama). Membeku saat Jeda.
+          if (firstTipSimTimeRef.current !== null) {
+            setDurationSec(Math.floor(simTime - firstTipSimTimeRef.current));
+          } else {
+            setDurationSec(0);
+          }
+        }, 100);
       };
 
       const pauseSim = () => {
         clearAll();
         setSimRunning(false);
-        rainActiveRef.current = false;
       };
 
       // Rain-stop watcher
@@ -2374,9 +2418,12 @@
                 <input
                   type="range" min="0" max="60" step="1"
                   value={intensity}
-                  disabled={isRunning}
-                  onChange={e => setIntensity(+e.target.value)}
-                  className="w-full accent-emerald-500 cursor-pointer disabled:opacity-50"
+                  onChange={e => {
+                    const val = +e.target.value;
+                    setIntensity(val);
+                    intensityRef.current = val;
+                  }}
+                  className="w-full accent-emerald-500 cursor-pointer"
                 />
                 {/* BMKG markers */}
                 <div className="relative mt-1 h-8">
@@ -2406,8 +2453,10 @@
                 {[60, 120, 300].map(spd => (
                   <button
                     key={spd}
-                    onClick={() => { if (!isRunning) setSimSpeed(spd); }}
-                    disabled={isRunning}
+                    onClick={() => {
+                      setSimSpeed(spd);
+                      simSpeedRef.current = spd;
+                    }}
                     className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold transition-all ${
                       simSpeed === spd
                         ? 'bg-purple-600 text-white shadow-[0_0_10px_rgba(139,92,246,0.4)]'
