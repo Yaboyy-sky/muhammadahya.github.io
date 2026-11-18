@@ -1758,6 +1758,735 @@
       );
     }
 
+    // ─────────────────────────────────────────────────────────────
+    // KOMPONEN: SIMULASI IOT — Tipping-Bucket Rain Gauge
+    // ─────────────────────────────────────────────────────────────
+    const MM_PER_TIP          = 0.74;
+    const INTENSITY_WINDOW_MIN = 5;
+    const RAIN_STOP_DELAY_MIN  = 2;
+
+    // Data replay uji lab: tips per menit (index = menit ke-N)
+    const LAB_PRESETS = {
+      '50 mL':  { tipsPerMin: [0,6,7,9,6,7,0],                                                   expectedTips: 35,  expectedMm: 25.90, duration: 278 },
+      '100 mL': { tipsPerMin: [0,8,7,6,8,6,7,7,8,6,8,0,0],                                       expectedTips: 71,  expectedMm: 52.54, duration: 590 },
+      '150 mL': { tipsPerMin: [0,7,8,8,6,6,7,5,8,7,7,8,7,7,8,6,0,0,0,0,0,0,0,0],                expectedTips: 105, expectedMm: 77.70, duration: 898 },
+    };
+
+    // Validasi tabel lab
+    const LAB_VALIDATION = [
+      { label: '50 mL',  tips: 35,  calc: 25.90, ref: 25.90, err: 0.00 },
+      { label: '100 mL', tips: 71,  calc: 52.54, ref: 51.80, err: 1.43 },
+      { label: '150 mL', tips: 105, calc: 77.70, ref: 77.70, err: 0.00 },
+    ];
+
+    // Kondisi curah hujan harian
+    function getRainCondition(totalMm) {
+      if (totalMm <= 0.5) return { label: 'Tidak hujan',      color: 'text-gray-400'   };
+      if (totalMm < 20)   return { label: 'Hujan ringan',     color: 'text-sky-300'    };
+      if (totalMm < 50)   return { label: 'Hujan sedang',     color: 'text-blue-400'   };
+      if (totalMm < 100)  return { label: 'Hujan lebat',      color: 'text-indigo-400' };
+      if (totalMm < 150)  return { label: 'Hujan sangat lebat', color: 'text-purple-400' };
+      return               { label: 'Hujan ekstrem',          color: 'text-red-400'    };
+    }
+
+    // Kategori intensitas BMKG (mm/jam)
+    function getIntensityCategory(mmPerHour) {
+      if (mmPerHour <= 0)  return { label: '—',              color: 'text-gray-500'   };
+      if (mmPerHour <= 5)  return { label: 'Ringan',         color: 'text-sky-300'    };
+      if (mmPerHour <= 10) return { label: 'Sedang',         color: 'text-blue-400'   };
+      if (mmPerHour <= 20) return { label: 'Lebat',          color: 'text-indigo-400' };
+      if (mmPerHour <= 50) return { label: 'Sangat lebat',   color: 'text-purple-400' };
+      return                { label: 'Ekstrem',              color: 'text-red-400'    };
+    }
+
+    // ── Animasi SVG Tipping Bucket ──────────────────────────────
+    function TippingBucketSVG({ tipCount, reduced }) {
+      // Miring bergantian: genap = kiri bawah, ganjil = kanan bawah
+      const tilt = reduced ? 0 : (tipCount % 2 === 0 ? 0 : 1);
+      const pivotX = 80, pivotY = 62;
+      const angle  = tilt === 0 ? -22 : 22;
+
+      return (
+        <svg viewBox="0 0 160 140" className="w-full max-w-[180px] mx-auto select-none" aria-label="Animasi tipping bucket">
+          {/* Corong */}
+          <polygon points="45,8 115,8 90,38 70,38" fill="none" stroke="#10b981" strokeWidth="2.5" strokeLinejoin="round"/>
+          <line x1="80" y1="38" x2="80" y2="52" stroke="#10b981" strokeWidth="2"/>
+          {/* Poros */}
+          <circle cx={pivotX} cy={pivotY} r="4" fill="#8b5cf6"/>
+          <line x1={pivotX - 32} y1={pivotY} x2={pivotX + 32} y2={pivotY} stroke="#6d7580" strokeWidth="2"/>
+          {/* Lengan ember — rotasi bergantian */}
+          <g
+            transform={`rotate(${angle}, ${pivotX}, ${pivotY})`}
+            style={{ transition: reduced ? 'none' : 'transform 0.35s ease' }}
+          >
+            {/* Ember kiri */}
+            <polygon
+              points={`${pivotX-32},${pivotY} ${pivotX-14},${pivotY} ${pivotX-18},${pivotY+22} ${pivotX-36},${pivotY+22}`}
+              fill="rgba(16,185,129,0.25)" stroke="#10b981" strokeWidth="1.8"
+            />
+            {/* Ember kanan */}
+            <polygon
+              points={`${pivotX+14},${pivotY} ${pivotX+32},${pivotY} ${pivotX+36},${pivotY+22} ${pivotX+18},${pivotY+22}`}
+              fill="rgba(139,92,246,0.25)" stroke="#8b5cf6" strokeWidth="1.8"
+            />
+          </g>
+          {/* Label tip */}
+          <text x="80" y="128" textAnchor="middle" fontSize="10" fill="#6ee7b7" fontFamily="Fira Code, monospace">
+            tip #{tipCount}
+          </text>
+        </svg>
+      );
+    }
+
+    // ── Grafik Batang SVG curah per menit ───────────────────────
+    function RainBarChart({ data }) {
+      if (!data || data.length === 0) {
+        return (
+          <div className="flex items-center justify-center h-28 text-xs text-gray-500 font-mono">
+            — belum ada data —
+          </div>
+        );
+      }
+      const maxVal = Math.max(...data, 1);
+      const BAR_W  = 18, GAP = 4, H = 90, LABEL_H = 18;
+      const svgW   = data.length * (BAR_W + GAP) + GAP;
+
+      return (
+        <div className="overflow-x-auto pb-1">
+          <svg
+            viewBox={`0 0 ${svgW} ${H + LABEL_H}`}
+            style={{ width: Math.max(svgW, 200), height: H + LABEL_H }}
+            aria-label="Grafik curah per menit"
+          >
+            {data.map((v, i) => {
+              const barH = Math.round((v / maxVal) * H);
+              const x    = GAP + i * (BAR_W + GAP);
+              const y    = H - barH;
+              return (
+                <g key={i}>
+                  <rect
+                    x={x} y={y} width={BAR_W} height={Math.max(barH, 1)}
+                    rx="3"
+                    fill={`url(#barGrad${i % 2})`}
+                    opacity="0.9"
+                  />
+                  {v > 0 && (
+                    <text x={x + BAR_W / 2} y={y - 2} textAnchor="middle" fontSize="7" fill="#6ee7b7" fontFamily="Fira Code, monospace">
+                      {v.toFixed(2)}
+                    </text>
+                  )}
+                  <text x={x + BAR_W / 2} y={H + LABEL_H - 2} textAnchor="middle" fontSize="7" fill="#6b7280" fontFamily="Fira Code, monospace">
+                    {i + 1}
+                  </text>
+                </g>
+              );
+            })}
+            <defs>
+              <linearGradient id="barGrad0" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#10b981"/>
+                <stop offset="100%" stopColor="#047857"/>
+              </linearGradient>
+              <linearGradient id="barGrad1" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#8b5cf6"/>
+                <stop offset="100%" stopColor="#6d28d9"/>
+              </linearGradient>
+            </defs>
+          </svg>
+          <p className="text-center text-[10px] text-gray-500 font-mono mt-1">menit ke (simulasi)</p>
+        </div>
+      );
+    }
+
+    // ── Panel ESP32 ─────────────────────────────────────────────
+    function ESP32Panel({ tips, curah, intensity, totalToday, durationSec, durationAlat, simMode, condition, intCat }) {
+      const rows = [
+        { label: 'Tip count',      value: tips,                 unit: 'tips',   color: 'text-emerald-300' },
+        { label: 'Curah',          value: curah.toFixed(2),     unit: 'mm',     color: 'text-sky-300'     },
+        { label: 'Intensitas',     value: intensity.toFixed(2), unit: 'mm/jam', color: intCat.color       },
+        { label: 'Total hari ini', value: totalToday.toFixed(2),unit: 'mm',     color: condition.color    },
+        { label: 'Durasi hujan',   value: durationSec,          unit: 'det sim',color: 'text-teal-300'    },
+      ];
+      return (
+        <div className="glass-panel rounded-2xl p-4 font-mono text-xs">
+          <div className="flex items-center gap-2 mb-3 pb-2 border-b border-emerald-900/50">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping inline-flex"/>
+            <span className="text-emerald-400 font-bold tracking-widest text-[11px]">ESP32 · SERIAL MONITOR</span>
+          </div>
+          {rows.map((r, i) => (
+            <div key={i} className="flex items-center justify-between py-1 border-b border-emerald-950/40">
+              <span className="text-gray-400">{r.label}</span>
+              <span className={`${r.color} font-bold tabular-nums`}>{r.value} <span className="text-gray-500 font-normal">{r.unit}</span></span>
+            </div>
+          ))}
+          {/* Baris "Tercatat alat" hanya untuk Mode 1 */}
+          {simMode === 'replay' && durationAlat != null && (
+            <div className="flex items-center justify-between py-1 border-b border-emerald-950/40">
+              <span className="text-gray-500 italic">Tercatat alat</span>
+              <span className="text-yellow-300 font-bold tabular-nums">{durationAlat} <span className="text-gray-500 font-normal">detik</span></span>
+            </div>
+          )}
+          <div className="mt-3 pt-2 border-t border-emerald-900/40 flex flex-col gap-0.5">
+            <div className="flex items-center justify-between">
+              <span className="text-gray-400">Kondisi</span>
+              <span className={`${condition.color} font-bold`}>{condition.label}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-gray-400">Kategori</span>
+              <span className={`${intCat.color} font-bold`}>{intCat.label}</span>
+            </div>
+          </div>
+          {simMode === 'replay' && (
+            <p className="mt-2 text-[9px] text-gray-600 leading-tight">
+              * Data per menit → durasi simulasi berbeda sedikit dari catatan alat.
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    // ── Komponen Utama: IoT Simulation ──────────────────────────
+    function IoTSimulation() {
+      const prefersReduced = typeof window !== 'undefined'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        : false;
+
+      // Mode: 'replay' | 'sim'
+      const [simMode, setSimMode]             = useState('replay');
+
+      // Replay state
+      const [labPreset, setLabPreset]         = useState('50 mL');
+      const [replaySpeed, setReplaySpeed]     = useState(1);
+      const [replayRunning, setReplayRunning] = useState(false);
+      const [replayDone, setReplayDone]       = useState(false);
+      const [replayMinIdx, setReplayMinIdx]   = useState(0);
+      const [replaySubTip, setReplaySubTip]   = useState(0);
+
+      // Sim state
+      const [intensity, setIntensity]         = useState(10);
+      const [simSpeed, setSimSpeed]           = useState(120);
+      const [simRunning, setSimRunning]       = useState(false);
+
+      // Shared telemetry
+      const [tips, setTips]                   = useState(0);
+      const [barData, setBarData]             = useState([]); // mm per simulated-minute
+      // durationSec = waktu SIMULASI (bukan detik layar)
+      const [durationSec, setDurationSec]     = useState(0);
+      // curIntensity: snapshot tiap 5 menit-data, ditahan sampai update berikutnya
+      const [curIntensity, setCurIntensity]   = useState(0);
+      const [lastTipTime, setLastTipTime]     = useState(null);
+
+      // Refs
+      const intervalRef      = useRef(null);
+      const durationRef      = useRef(null);
+      const lastTipRef       = useRef(null);
+      const rainActiveRef    = useRef(false);
+      // Refs untuk durasi simulasi
+      const simDurRef        = useRef(0);  // detik simulasi terakumulasi
+      const realStartRef     = useRef(0);  // Date.now() saat timer durasi dimulai
+      // Ref untuk intensitas 5-menit: snapshot menit terakhir yang sudah dihitung
+      const lastIntMinRef    = useRef(-1); // menit terakhir yang sudah masuk jendela 5-mnt
+      // Ref untuk barData agar bisa dibaca di dalam interval tanpa stale closure
+      const barDataRef       = useRef([]);
+      // Ref untuk menyimpan index menit pertama yang ada tipnya (Mode 1)
+      const firstTipMinRef   = useRef(-1);
+      const lastTipMinRef    = useRef(-1);
+
+      // ── computed ──
+      const totalMm   = tips * MM_PER_TIP;
+      const condition = getRainCondition(totalMm);
+      const intCat    = getIntensityCategory(curIntensity);
+
+      // Sinkronkan barDataRef setiap barData berubah
+      useEffect(() => { barDataRef.current = barData; }, [barData]);
+
+      // ── Hitung intensitas snapshot 5-menit ────────────────────
+      // Dipanggil setelah minIdx bertambah (di akhir setiap menit-data)
+      // Jika minIdx+1 adalah kelipatan 5, perbarui intensitas
+      const updateIntensitySnapshot = (completedMinIdx) => {
+        const nextMin = completedMinIdx + 1; // menit yang baru selesai (0-based → selesai menit ke completedMinIdx)
+        // Snapshot dibuat di menit ke-5, 10, 15, 20, ... (1-based)
+        // completedMinIdx adalah index (0-based) menit yang baru selesai
+        // → menit ke-(completedMinIdx+1) dalam hitungan 1-based
+        if ((completedMinIdx + 1) % INTENSITY_WINDOW_MIN === 0) {
+          const bd   = barDataRef.current;
+          // Ambil 5 menit terakhir yang sudah selesai
+          const from = Math.max(0, completedMinIdx - INTENSITY_WINDOW_MIN + 1);
+          const slice5 = bd.slice(from, completedMinIdx + 1);
+          const sumMm  = slice5.reduce((a, b) => a + b, 0);
+          const snap   = (sumMm / INTENSITY_WINDOW_MIN) * 60;
+          setCurIntensity(snap);
+          lastIntMinRef.current = completedMinIdx;
+        }
+      };
+
+      // ── cleanup ──
+      const clearAll = () => {
+        clearInterval(intervalRef.current);
+        clearInterval(durationRef.current);
+        intervalRef.current = null;
+        durationRef.current = null;
+      };
+
+      const resetState = () => {
+        clearAll();
+        setTips(0);
+        setBarData([]);
+        barDataRef.current     = [];
+        setDurationSec(0);
+        simDurRef.current      = 0;
+        setCurIntensity(0);
+        setLastTipTime(null);
+        rainActiveRef.current  = false;
+        lastTipRef.current     = null;
+        lastIntMinRef.current  = -1;
+        firstTipMinRef.current = -1;
+        lastTipMinRef.current  = -1;
+        setReplayRunning(false);
+        setSimRunning(false);
+        setReplayDone(false);
+        setReplayMinIdx(0);
+        setReplaySubTip(0);
+      };
+
+      useEffect(() => { resetState(); }, [simMode, labPreset]);
+      useEffect(() => () => clearAll(), []);
+
+      // ── Fire one tip ──────────────────────────────────────────
+      const fireTip = (currentMinIdx) => {
+        rainActiveRef.current = true;
+        lastTipRef.current    = Date.now();
+        setLastTipTime(lastTipRef.current);
+        setTips(prev => prev + 1);
+        // Track menit pertama dan terakhir ada tip (Mode 1 durasi)
+        if (firstTipMinRef.current === -1) firstTipMinRef.current = currentMinIdx;
+        if (currentMinIdx > lastTipMinRef.current)  lastTipMinRef.current  = currentMinIdx;
+        setBarData(prev => {
+          const next = [...prev];
+          while (next.length <= currentMinIdx) next.push(0);
+          next[currentMinIdx] = +(next[currentMinIdx] + MM_PER_TIP).toFixed(4);
+          barDataRef.current  = next;
+          return next;
+        });
+      };
+
+      // ── MODE 1: Replay ────────────────────────────────────────
+      // Durasi simulasi = jumlah menit-data aktif × 60 detik simulasi
+      // Diperbarui bertahap saat masing-masing menit selesai
+      const startReplay = () => {
+        if (replayDone) return;
+        const preset   = LAB_PRESETS[labPreset];
+        const schedule = preset.tipsPerMin;
+        const msPerMin = 1000 / replaySpeed; // ms layar per menit-data
+        let minIdx = replayMinIdx;
+        let subTip = replaySubTip;
+
+        setReplayRunning(true);
+
+        const tickMs = 50;
+        intervalRef.current = setInterval(() => {
+          if (minIdx >= schedule.length) {
+            clearAll();
+            setReplayRunning(false);
+            setReplayDone(true);
+            rainActiveRef.current = false;
+            return;
+          }
+
+          const tipsThisMin = schedule[minIdx];
+
+          // Pastikan slot bar ada (termasuk menit 0-tips)
+          setBarData(prev => {
+            const next = [...prev];
+            while (next.length <= minIdx) next.push(0);
+            barDataRef.current = next;
+            return next;
+          });
+
+          if (tipsThisMin === 0) {
+            // Menit tanpa hujan: lewati, tambah durasi jika sudah ada tip sebelumnya
+            if (firstTipMinRef.current !== -1) {
+              // Menit ini termasuk span aktif hujan (antara first & last tip)
+              // Namun karena tidak ada tip, kita tidak geser lastTipMin
+            }
+            updateIntensitySnapshot(minIdx);
+            minIdx++;
+            subTip = 0;
+            setReplayMinIdx(minIdx);
+            setReplaySubTip(0);
+            return;
+          }
+
+          if (!intervalRef._subAccum) intervalRef._subAccum = 0;
+          intervalRef._subAccum += tickMs;
+          const intervalPerTip = msPerMin / tipsThisMin;
+
+          while (subTip < tipsThisMin && intervalRef._subAccum >= intervalPerTip * (subTip + 1)) {
+            fireTip(minIdx);
+            subTip++;
+            setReplaySubTip(subTip);
+          }
+
+          if (subTip >= tipsThisMin) {
+            // Menit selesai: hitung durasi simulasi = (lastTipMin - firstTipMin + 1) × 60
+            const dur = (lastTipMinRef.current - firstTipMinRef.current + 1) * 60;
+            simDurRef.current = dur;
+            setDurationSec(dur);
+            updateIntensitySnapshot(minIdx);
+            minIdx++;
+            subTip = 0;
+            intervalRef._subAccum = 0;
+            setReplayMinIdx(minIdx);
+            setReplaySubTip(0);
+          }
+        }, tickMs);
+      };
+
+      const pauseReplay = () => {
+        clearAll();
+        setReplayRunning(false);
+      };
+
+      // ── MODE 2: Simulasi ──────────────────────────────────────
+      // Durasi = detik nyata × pengali kecepatan
+      // Intensitas: snapshot tiap 5 menit-simulasi
+      const simMinRef   = useRef(0);
+      const simClockRef = useRef(0);
+      const realDurRef  = useRef(0); // akumulasi detik nyata
+
+      const startSim = () => {
+        if (intensity <= 0) return;
+        const msPerTip   = (MM_PER_TIP / (intensity / 3600)) / simSpeed * 1000;
+        const SIM_MIN_MS = (60 / simSpeed) * 1000; // real ms per 1 sim-minute
+        rainActiveRef.current = true;
+        setSimRunning(true);
+
+        // Duration counter: detik nyata × simSpeed
+        clearInterval(durationRef.current);
+        durationRef.current = setInterval(() => {
+          realDurRef.current  += 1;
+          const simSec = realDurRef.current * simSpeed;
+          simDurRef.current   = simSec;
+          setDurationSec(simSec);
+        }, 1000);
+
+        simClockRef.current = 0;
+        let lastTick = Date.now();
+
+        intervalRef.current = setInterval(() => {
+          const now2  = Date.now();
+          const delta = now2 - lastTick;
+          lastTick    = now2;
+          simClockRef.current += delta;
+
+          if (simClockRef.current >= SIM_MIN_MS) {
+            simClockRef.current -= SIM_MIN_MS;
+            const prevMin = simMinRef.current;
+            simMinRef.current++;
+            // Snapshot intensitas tiap 5 menit-sim
+            updateIntensitySnapshot(prevMin);
+          }
+
+          fireTip(simMinRef.current);
+        }, Math.max(16, Math.round(msPerTip)));
+      };
+
+      const pauseSim = () => {
+        clearAll();
+        setSimRunning(false);
+        rainActiveRef.current = false;
+      };
+
+      // Rain-stop watcher
+      useEffect(() => {
+        if (!lastTipTime) return;
+        const stopMs = RAIN_STOP_DELAY_MIN * 60 * 1000;
+        const timer  = setTimeout(() => {
+          rainActiveRef.current = false;
+        }, stopMs);
+        return () => clearTimeout(timer);
+      }, [lastTipTime]);
+
+      const isRunning = simMode === 'replay' ? replayRunning : simRunning;
+
+      const handleStartPause = () => {
+        if (simMode === 'replay') {
+          isRunning ? pauseReplay() : startReplay();
+        } else {
+          isRunning ? pauseSim() : startSim();
+        }
+      };
+
+      // BMKG slider markers
+      const bmkgMarkers = [
+        { val: 0,  label: '0' },
+        { val: 5,  label: '5\nRingan' },
+        { val: 10, label: '10\nSedang' },
+        { val: 20, label: '20\nLebat' },
+        { val: 50, label: '50\nSg.Lebat' },
+        { val: 60, label: '60' },
+      ];
+
+      return (
+        <div className="space-y-6">
+          {/* Header label */}
+          <div className="text-center">
+            <span className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-950/60 border border-emerald-500/30 text-emerald-300 text-xs font-mono backdrop-blur-sm">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping inline-flex"/>
+              {simMode === 'replay' ? 'Replay data uji laboratorium' : 'Simulasi interaktif'}
+            </span>
+          </div>
+
+          {/* Mode Switcher */}
+          <div className="flex justify-center">
+            <div className="inline-flex p-1 rounded-xl bg-[#04120c]/80 border border-emerald-500/20">
+              {[['replay', '🧪 Replay Uji Lab'], ['sim', '🌧️ Simulasi Hujan']].map(([m, lbl]) => (
+                <button
+                  key={m}
+                  onClick={() => { if (!isRunning) setSimMode(m); }}
+                  disabled={isRunning}
+                  className={`px-4 py-2 rounded-lg text-xs font-semibold transition-all duration-300 ${
+                    simMode === m
+                      ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-[0_0_15px_rgba(16,185,129,0.4)]'
+                      : 'text-gray-400 hover:text-emerald-300 disabled:opacity-40'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* ── MODE 1 Controls ── */}
+          {simMode === 'replay' && (
+            <div className="glass-panel rounded-2xl p-5 space-y-4">
+              <h4 className="text-sm font-bold text-emerald-300">🧪 Preset Uji Laboratorium</h4>
+              {/* Preset selector */}
+              <div className="flex flex-wrap gap-2">
+                {Object.keys(LAB_PRESETS).map(key => (
+                  <button
+                    key={key}
+                    onClick={() => { if (!isRunning) setLabPreset(key); }}
+                    disabled={isRunning}
+                    className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all duration-300 ${
+                      labPreset === key
+                        ? 'bg-gradient-to-r from-emerald-500 to-purple-600 text-white shadow-[0_0_12px_rgba(16,185,129,0.4)]'
+                        : 'bg-forest-900/60 border border-emerald-500/20 text-gray-400 hover:text-emerald-300'
+                    }`}
+                  >
+                    {key}
+                  </button>
+                ))}
+              </div>
+              {/* Speed selector */}
+              <div className="flex items-center gap-3 flex-wrap">
+                <span className="text-xs text-gray-400">Kecepatan replay:</span>
+                {[1, 2, 4].map(spd => (
+                  <button
+                    key={spd}
+                    onClick={() => { if (!isRunning) { resetState(); setReplaySpeed(spd); } }}
+                    disabled={isRunning}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold transition-all ${
+                      replaySpeed === spd
+                        ? 'bg-purple-600 text-white shadow-[0_0_10px_rgba(139,92,246,0.4)]'
+                        : 'bg-forest-900/60 border border-purple-500/20 text-gray-400 hover:text-purple-300'
+                    }`}
+                  >
+                    {spd}×
+                  </button>
+                ))}
+              </div>
+              {/* Expected results */}
+              {(() => {
+                const p = LAB_PRESETS[labPreset];
+                return (
+                  <div className="p-3 rounded-xl bg-forest-900/60 border border-emerald-500/15 text-xs text-gray-400 font-mono space-y-0.5">
+                    <div>Target: <span className="text-emerald-300">{p.expectedTips} tips</span> · <span className="text-sky-300">{p.expectedMm} mm</span> · <span className="text-teal-300">{p.duration} detik</span></div>
+                    <div className="text-yellow-500/80 text-[10px]">⚠ Uji laboratorium dengan suntikan; intensitasnya jauh di atas hujan alami.</div>
+                  </div>
+                );
+              })()}
+              {/* Done banner */}
+              {replayDone && (() => {
+                const p = LAB_PRESETS[labPreset];
+                const v = LAB_VALIDATION.find(x => x.label === labPreset);
+                return (
+                  <div className="p-4 rounded-xl bg-emerald-950/80 border border-emerald-400/60 shadow-[0_0_20px_rgba(16,185,129,0.3)] space-y-3 animate-fadeIn">
+                    <p className="text-emerald-300 font-bold text-sm">✔ Replay selesai</p>
+                    <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+                      <div className="text-gray-400">Total tip</div>
+                      <div className="text-emerald-300 font-bold">{tips} / {p.expectedTips}</div>
+                      <div className="text-gray-400">Total mm</div>
+                      <div className="text-sky-300 font-bold">{totalMm.toFixed(2)} mm</div>
+                      <div className="text-gray-400">Durasi simulasi</div>
+                      <div className="text-teal-300 font-bold">{durationSec} detik sim</div>
+                      <div className="text-gray-500">Tercatat alat</div>
+                      <div className="text-yellow-300 font-bold">{p.duration} detik</div>
+                    </div>
+                    <p className="text-[9px] text-gray-500 leading-snug">
+                      * Data per menit → durasi simulasi dibulatkan ke kelipatan 60; sedikit berbeda dari catatan alat yang merekam per detik.
+                    </p>
+                    {/* Tabel validasi */}
+                    <div>
+                      <p className="text-gray-400 text-[10px] uppercase tracking-wider mb-1.5">Tabel Validasi Akurasi</p>
+                      <table className="w-full text-[10px] font-mono border-collapse">
+                        <thead>
+                          <tr className="text-gray-500">
+                            <th className="text-left pb-1 pr-2">Volume</th>
+                            <th className="text-right pb-1 pr-2">Tips</th>
+                            <th className="text-right pb-1 pr-2">Hitung (mm)</th>
+                            <th className="text-right pb-1 pr-2">Acuan (mm)</th>
+                            <th className="text-right pb-1">Error (%)</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {LAB_VALIDATION.map((row, i) => (
+                            <tr key={i} className={`border-t border-emerald-950/40 ${row.label === labPreset ? 'text-emerald-300' : 'text-gray-400'}`}>
+                              <td className="py-0.5 pr-2">{row.label}</td>
+                              <td className="text-right pr-2">{row.tips}</td>
+                              <td className="text-right pr-2">{row.calc.toFixed(2)}</td>
+                              <td className="text-right pr-2">{row.ref.toFixed(2)}</td>
+                              <td className="text-right">{row.err.toFixed(2)}</td>
+                            </tr>
+                          ))}
+                          <tr className="border-t border-emerald-500/30 text-purple-300 font-bold">
+                            <td colSpan="4" className="pt-1 pr-2">Rata-rata error / Akurasi</td>
+                            <td className="text-right pt-1">0,48% / <span className="text-emerald-300">99,52%</span></td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* ── MODE 2 Controls ── */}
+          {simMode === 'sim' && (
+            <div className="glass-panel rounded-2xl p-5 space-y-4">
+              <h4 className="text-sm font-bold text-emerald-300">🌧️ Pengaturan Simulasi</h4>
+              {/* Intensity slider */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-xs text-gray-400">Intensitas hujan</span>
+                  <span className="text-sm font-bold text-emerald-300 font-mono">{intensity} mm/jam</span>
+                </div>
+                <input
+                  type="range" min="0" max="60" step="1"
+                  value={intensity}
+                  disabled={isRunning}
+                  onChange={e => setIntensity(+e.target.value)}
+                  className="w-full accent-emerald-500 cursor-pointer disabled:opacity-50"
+                />
+                {/* BMKG markers */}
+                <div className="relative mt-1 h-8">
+                  {bmkgMarkers.map(m => (
+                    <div
+                      key={m.val}
+                      className="absolute top-0 text-center"
+                      style={{ left: `${(m.val / 60) * 100}%`, transform: 'translateX(-50%)' }}
+                    >
+                      <div className="w-px h-2 bg-gray-600 mx-auto"/>
+                      <span className="text-[8px] text-gray-500 leading-tight whitespace-pre">{m.label}</span>
+                    </div>
+                  ))}
+                </div>
+                {intensity > 0 && (
+                  <p className="text-[10px] text-center font-mono mt-1">
+                    Kategori: <span className={`font-bold ${getIntensityCategory(intensity).color}`}>{getIntensityCategory(intensity).label}</span>
+                  </p>
+                )}
+                {intensity === 0 && (
+                  <p className="text-[10px] text-center text-gray-500 font-mono mt-1">Intensitas 0 → tidak ada tip</p>
+                )}
+              </div>
+              {/* Speed multiplier */}
+              <div className="flex items-center gap-3 flex-wrap">
+                <span className="text-xs text-gray-400">Pengali waktu:</span>
+                {[60, 120, 300].map(spd => (
+                  <button
+                    key={spd}
+                    onClick={() => { if (!isRunning) setSimSpeed(spd); }}
+                    disabled={isRunning}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold transition-all ${
+                      simSpeed === spd
+                        ? 'bg-purple-600 text-white shadow-[0_0_10px_rgba(139,92,246,0.4)]'
+                        : 'bg-forest-900/60 border border-purple-500/20 text-gray-400 hover:text-purple-300'
+                    }`}
+                  >
+                    {spd}×
+                  </button>
+                ))}
+              </div>
+              {/* Real interval preview */}
+              {intensity > 0 && (
+                <p className="text-[10px] text-gray-500 font-mono">
+                  Selang antar tip ≈ {((MM_PER_TIP / (intensity / 3600)) / simSpeed).toFixed(3)} detik nyata
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* ── Main Visualisation Grid ── */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {/* Tipping bucket animation */}
+            <div className="glass-panel rounded-2xl p-5 flex flex-col items-center gap-3">
+              <h4 className="text-sm font-bold text-emerald-300 self-start">🪣 Tipping Bucket</h4>
+              <TippingBucketSVG tipCount={tips} reduced={prefersReduced} />
+              <div className="flex gap-3 mt-2">
+                <button
+                  onClick={handleStartPause}
+                  disabled={simMode === 'replay' && replayDone}
+                  className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all duration-300 ${
+                    isRunning
+                      ? 'bg-yellow-600/80 hover:bg-yellow-500 text-white shadow-[0_0_12px_rgba(234,179,8,0.4)]'
+                      : 'bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white shadow-[0_0_15px_rgba(16,185,129,0.4)]'
+                  } disabled:opacity-40 disabled:cursor-not-allowed`}
+                >
+                  {isRunning ? '⏸ Jeda' : (simMode === 'replay' && replayDone ? '✔ Selesai' : '▶ Mulai')}
+                </button>
+                <button
+                  onClick={resetState}
+                  className="px-5 py-2.5 rounded-xl text-xs font-bold bg-forest-900/70 border border-emerald-500/20 text-gray-300 hover:text-white hover:border-emerald-400/50 transition-all"
+                >
+                  ↺ Reset
+                </button>
+              </div>
+            </div>
+
+            {/* ESP32 Panel */}
+            <ESP32Panel
+              tips={tips}
+              curah={totalMm}
+              intensity={curIntensity}
+              totalToday={totalMm}
+              durationSec={durationSec}
+              durationAlat={simMode === 'replay' ? LAB_PRESETS[labPreset].duration : null}
+              simMode={simMode}
+              condition={condition}
+              intCat={intCat}
+            />
+          </div>
+
+          {/* Bar chart */}
+          <div className="glass-panel rounded-2xl p-5">
+            <h4 className="text-sm font-bold text-emerald-300 mb-3">📊 Curah per Menit Simulasi (mm)</h4>
+            <RainBarChart data={barData} />
+          </div>
+
+          {/* Caption */}
+          <p className="text-center text-[11px] text-gray-500 leading-relaxed px-2">
+            Sistem asli: <span className="text-emerald-400">ESP32</span>, sensor reed switch pada tipping bucket,{' '}
+            <span className="text-emerald-400">Google Apps Script</span>, Telegram Bot.{' '}
+            Uji laboratorium (50/100/150 mL): akurasi rata-rata{' '}
+            <span className="text-emerald-300 font-semibold">99,52%</span>,{' '}
+            error rata-rata <span className="text-emerald-300 font-semibold">0,48%</span>.
+          </p>
+        </div>
+      );
+    }
+    // ── Akhir Komponen IoTSimulation ─────────────────────────────
+
     // --- COMPONENT: PORTFOLIO SECTION ---
     function Portfolio() {
       const [activeTab, setActiveTab] = useState('projects');
@@ -1818,6 +2547,17 @@
                 }`}
               >
                 <span>⚡ Tech Stack</span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('iot')}
+                className={`flex items-center gap-2 px-5 py-3 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-300 ${
+                  activeTab === 'iot'
+                    ? 'bg-gradient-to-r from-teal-500 to-emerald-600 text-white shadow-[0_0_20px_rgba(16,185,129,0.4)]'
+                    : 'text-gray-400 hover:text-teal-300'
+                }`}
+              >
+                <span>🌧️ Simulasi IoT</span>
               </button>
             </div>
           </div>
@@ -1963,6 +2703,13 @@
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {/* TAB 4: IOT SIMULATION */}
+          {activeTab === 'iot' && (
+            <div className="max-w-3xl mx-auto">
+              <IoTSimulation />
             </div>
           )}
         </section>
