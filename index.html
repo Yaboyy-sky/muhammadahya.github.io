@@ -1779,24 +1779,14 @@
       { label: '150 mL', tips: 105, calc: 77.70, ref: 77.70, err: 0.00 },
     ];
 
-    // Kondisi curah hujan harian
+    // Kondisi curah hujan harian (dipakai bersama oleh panel ESP32 & LCD 20x4)
     function getRainCondition(totalMm) {
-      if (totalMm <= 0.5) return { label: 'Tidak hujan',      color: 'text-gray-400'   };
-      if (totalMm < 20)   return { label: 'Hujan ringan',     color: 'text-sky-300'    };
-      if (totalMm < 50)   return { label: 'Hujan sedang',     color: 'text-blue-400'   };
-      if (totalMm < 100)  return { label: 'Hujan lebat',      color: 'text-indigo-400' };
-      if (totalMm < 150)  return { label: 'Hujan sangat lebat', color: 'text-purple-400' };
-      return               { label: 'Hujan ekstrem',          color: 'text-red-400'    };
-    }
-
-    // Kondisi LCD firmware (teks disingkat agar muat 20 kolom)
-    function getLcdCondition(mm) {
-      if (mm <= 0.5) return 'Tidak hujan';
-      if (mm < 20)   return 'Hujan ringan';
-      if (mm < 50)   return 'Hujan sedang';
-      if (mm < 100)  return 'Hujan lebat';
-      if (mm < 150)  return 'Hujan sgt lebat';
-      return           'Hujan ekstrim';
+      if (totalMm <= 0.5) return { label: 'Tidak hujan',        lcdLabel: 'Tidak hujan',     color: 'text-gray-400'   };
+      if (totalMm < 20)   return { label: 'Hujan ringan',       lcdLabel: 'Hujan ringan',    color: 'text-sky-300'    };
+      if (totalMm < 50)   return { label: 'Hujan sedang',       lcdLabel: 'Hujan sedang',    color: 'text-blue-400'   };
+      if (totalMm < 100)  return { label: 'Hujan lebat',        lcdLabel: 'Hujan lebat',     color: 'text-indigo-400' };
+      if (totalMm < 150)  return { label: 'Hujan sangat lebat', lcdLabel: 'Hujan sgt lebat', color: 'text-purple-400' };
+      return               { label: 'Hujan ekstrem',            lcdLabel: 'Hujan ekstrim',   color: 'text-red-400'    };
     }
 
     // Kategori intensitas BMKG (mm/jam)
@@ -1941,9 +1931,12 @@
               <span className={`${condition.color} font-bold`}>{condition.label}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-gray-400">Kategori</span>
+              <span className="text-gray-400">Kategori intensitas</span>
               <span className={`${intCat.color} font-bold`}>{intCat.label}</span>
             </div>
+            <p className="mt-1 text-[9px] text-gray-500 leading-tight">
+              Kondisi dari total harian; kategori dari intensitas saat ini (BMKG)
+            </p>
           </div>
           {simMode === 'replay' && (
             <p className="mt-2 text-[9px] text-gray-600 leading-tight">
@@ -1961,7 +1954,7 @@
     function LCDDisplay({
       simMode, labPreset, replayMinIdx, simTimeRef,
       barData, lastClosedMinMm, tipCurrentMin,
-      totalMm, durationSec, curIntensity,
+      totalMm, durationSec, curIntensity, kondisi,
     }) {
       const [lcdPage, setLcdPage]     = useState(0);
       // pageKey dipakai untuk mereset interval saat dot diklik
@@ -1981,13 +1974,14 @@
       };
 
       // ── Nilai LCD ──────────────────────────────────────────────
-      const lcdCond    = getLcdCondition(totalMm);
+      const lcdCond    = kondisi ? kondisi.lcdLabel : 'Tidak hujan';
       const curahJam   = barData.slice(-60).reduce((a, b) => a + b, 0);
 
-      // Jam simulasi: Mode 1 pakai index menit, Mode 2 pakai simTimeRef.current
+      // Jam simulasi: Mode 1 pakai indeks menit terakhir yang diproses, Mode 2 pakai simTimeRef.current
       let simTotalMin;
       if (simMode === 'replay') {
-        simTotalMin = (LCD_BASE_MIN[labPreset] || 952) + replayMinIdx;
+        const maxMinIdx = (LAB_PRESETS[labPreset] ? LAB_PRESETS[labPreset].tipsPerMin.length : 1) - 1;
+        simTotalMin = (LCD_BASE_MIN[labPreset] || 952) + Math.min(replayMinIdx, maxMinIdx);
       } else {
         simTotalMin = 600 + Math.floor((simTimeRef ? simTimeRef.current : 0) / 60);
       }
@@ -2027,7 +2021,6 @@
           {/* Label bezel */}
           <div className="flex items-center justify-between px-3 py-1.5" style={{ background: '#1f2937' }}>
             <span style={{ color: '#9ca3af', fontFamily: 'monospace', fontSize: '10px', letterSpacing: '0.1em' }}>LCD 20×4</span>
-            <span style={{ color: '#6b7280', fontFamily: 'monospace', fontSize: '9px' }}>I²C · 0x27</span>
           </div>
 
           {/* Layar LCD */}
@@ -2145,26 +2138,24 @@
       useEffect(() => { simSpeedRef.current = simSpeed; }, [simSpeed]);
 
       // ── computed ──
-      const totalMm   = tips * MM_PER_TIP;
-      const condition = getRainCondition(totalMm);
-      const intCat    = getIntensityCategory(curIntensity);
+      const totalMm = tips * MM_PER_TIP;
+      const kondisi = getRainCondition(totalMm);
+      const intCat  = getIntensityCategory(curIntensity);
 
       // Sinkronkan barDataRef setiap barData berubah
       useEffect(() => { barDataRef.current = barData; }, [barData]);
 
-      // ── Hitung intensitas snapshot 5-menit ────────────────────
-      // Dipanggil setelah minIdx bertambah (di akhir setiap menit-data)
-      // Jika minIdx+1 adalah kelipatan 5, perbarui intensitas
+      // ── Hitung intensitas snapshot 5-menit (khusus Mode 1) ──────
+      // Jendela 5 menit dimulai dari menit hujan pertama (firstTipMinRef)
       const updateIntensitySnapshot = (completedMinIdx) => {
-        const nextMin = completedMinIdx + 1; // menit yang baru selesai (0-based → selesai menit ke completedMinIdx)
-        // Snapshot dibuat di menit ke-5, 10, 15, 20, ... (1-based)
-        // completedMinIdx adalah index (0-based) menit yang baru selesai
-        // → menit ke-(completedMinIdx+1) dalam hitungan 1-based
-        if ((completedMinIdx + 1) % INTENSITY_WINDOW_MIN === 0) {
-          const bd   = barDataRef.current;
-          // Ambil 5 menit terakhir yang sudah selesai
-          const from = Math.max(0, completedMinIdx - INTENSITY_WINDOW_MIN + 1);
-          const slice5 = bd.slice(from, completedMinIdx + 1);
+        const first = firstTipMinRef.current !== -1 ? firstTipMinRef.current : null;
+        if (
+          first !== null &&
+          completedMinIdx >= first &&
+          (completedMinIdx - first + 1) % INTENSITY_WINDOW_MIN === 0
+        ) {
+          const bd     = barDataRef.current;
+          const slice5 = bd.slice(completedMinIdx - 4, completedMinIdx + 1);
           const sumMm  = slice5.reduce((a, b) => a + b, 0);
           const snap   = (sumMm / INTENSITY_WINDOW_MIN) * 60;
           setCurIntensity(snap);
@@ -2214,7 +2205,7 @@
       useEffect(() => { resetState(); }, [simMode, labPreset]);
       useEffect(() => () => clearAll(), []);
 
-      // ── Fire one tip ──────────────────────────────────────────
+      // ── Fire one tip (Mode 1) ─────────────────────────────────
       const fireTip = (currentMinIdx) => {
         rainActiveRef.current = true;
         lastTipRef.current    = Date.now();
@@ -2223,13 +2214,12 @@
         // Track menit pertama dan terakhir ada tip (Mode 1 durasi)
         if (firstTipMinRef.current === -1) firstTipMinRef.current = currentMinIdx;
         if (currentMinIdx > lastTipMinRef.current)  lastTipMinRef.current  = currentMinIdx;
-        setBarData(prev => {
-          const next = [...prev];
-          while (next.length <= currentMinIdx) next.push(0);
-          next[currentMinIdx] = +(next[currentMinIdx] + MM_PER_TIP).toFixed(4);
-          barDataRef.current  = next;
-          return next;
-        });
+        // Perbarui barDataRef secara sinkron terlebih dahulu sebelum setBarData
+        const next = [...barDataRef.current];
+        while (next.length <= currentMinIdx) next.push(0);
+        next[currentMinIdx] = +(next[currentMinIdx] + MM_PER_TIP).toFixed(4);
+        barDataRef.current  = next;
+        setBarData([...barDataRef.current]);
       };
 
       // ── MODE 1: Replay ────────────────────────────────────────
@@ -2257,13 +2247,13 @@
 
           const tipsThisMin = schedule[minIdx];
 
-          // Pastikan slot bar ada (termasuk menit 0-tips)
-          setBarData(prev => {
-            const next = [...prev];
+          // Pastikan slot bar ada secara sinkron (termasuk menit 0-tips)
+          if (barDataRef.current.length <= minIdx) {
+            const next = [...barDataRef.current];
             while (next.length <= minIdx) next.push(0);
             barDataRef.current = next;
-            return next;
-          });
+            setBarData([...barDataRef.current]);
+          }
 
           if (tipsThisMin === 0) {
             // Menit tanpa hujan: lewati, tambah durasi jika sudah ada tip sebelumnya
@@ -2271,6 +2261,8 @@
               // Menit ini termasuk span aktif hujan (antara first & last tip)
               // Namun karena tidak ada tip, kita tidak geser lastTipMin
             }
+            setLastClosedMinMm(0);
+            setTipCurrentMin(0);
             updateIntensitySnapshot(minIdx);
             minIdx++;
             subTip = 0;
@@ -2666,7 +2658,7 @@
               durationSec={durationSec}
               durationAlat={simMode === 'replay' ? LAB_PRESETS[labPreset].duration : null}
               simMode={simMode}
-              condition={condition}
+              condition={kondisi}
               intCat={intCat}
             />
 
@@ -2682,6 +2674,7 @@
               totalMm={totalMm}
               durationSec={durationSec}
               curIntensity={curIntensity}
+              kondisi={kondisi}
             />
           </div>
 
