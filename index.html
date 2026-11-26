@@ -1789,6 +1789,16 @@
       return               { label: 'Hujan ekstrem',          color: 'text-red-400'    };
     }
 
+    // Kondisi LCD firmware (teks disingkat agar muat 20 kolom)
+    function getLcdCondition(mm) {
+      if (mm <= 0.5) return 'Tidak hujan';
+      if (mm < 20)   return 'Hujan ringan';
+      if (mm < 50)   return 'Hujan sedang';
+      if (mm < 100)  return 'Hujan lebat';
+      if (mm < 150)  return 'Hujan sgt lebat';
+      return           'Hujan ekstrim';
+    }
+
     // Kategori intensitas BMKG (mm/jam)
     function getIntensityCategory(mmPerHour) {
       if (mmPerHour <= 0)  return { label: '—',              color: 'text-gray-500'   };
@@ -1944,6 +1954,135 @@
       );
     }
 
+    // ── Komponen LCD 20x4 ───────────────────────────────────────
+    // Hanya membaca props — tidak menghitung ulang logika simulasi.
+    const LCD_BASE_MIN = { '50 mL': 952, '100 mL': 1010, '150 mL': 1038 };
+
+    function LCDDisplay({
+      simMode, labPreset, replayMinIdx, simTimeRef,
+      barData, lastClosedMinMm, tipCurrentMin,
+      totalMm, durationSec, curIntensity,
+    }) {
+      const [lcdPage, setLcdPage]     = useState(0);
+      // pageKey dipakai untuk mereset interval saat dot diklik
+      const [pageKey, setPageKey]     = useState(0);
+
+      // Auto-cycle tiap 5 detik nyata; berjalan terus walau simulasi jeda
+      useEffect(() => {
+        const timer = setInterval(() => {
+          setLcdPage(p => (p + 1) % 3);
+        }, 5000);
+        return () => clearInterval(timer);
+      }, [pageKey]);
+
+      const goToPage = (i) => {
+        setLcdPage(i);
+        setPageKey(k => k + 1); // reset interval 5 detik
+      };
+
+      // ── Nilai LCD ──────────────────────────────────────────────
+      const lcdCond    = getLcdCondition(totalMm);
+      const curahJam   = barData.slice(-60).reduce((a, b) => a + b, 0);
+
+      // Jam simulasi: Mode 1 pakai index menit, Mode 2 pakai simTimeRef.current
+      let simTotalMin;
+      if (simMode === 'replay') {
+        simTotalMin = (LCD_BASE_MIN[labPreset] || 952) + replayMinIdx;
+      } else {
+        simTotalMin = 600 + Math.floor((simTimeRef ? simTimeRef.current : 0) / 60);
+      }
+      const lcdHH = String(Math.floor(simTotalMin / 60) % 24).padStart(2, '0');
+      const lcdMM = String(simTotalMin % 60).padStart(2, '0');
+
+      // ── Halaman LCD ────────────────────────────────────────────
+      // Setiap baris dipotong/pad ke 20 karakter (seperti LCD asli)
+      const pad = (str) => String(str).slice(0, 20).padEnd(20, ' ');
+
+      const pages = [
+        // Halaman 0
+        [
+          pad(`CUACA : ${lcdCond}`),
+          pad(`CH mnt: ${lastClosedMinMm.toFixed(1)} mm`),
+          pad(`CH jam: ${curahJam.toFixed(1)} mm`),
+          pad(`Tip   : ${tipCurrentMin}`),
+        ],
+        // Halaman 1
+        [
+          pad('TOTAL HARI INI'),
+          pad(`CH hari: ${totalMm.toFixed(1)} mm`),
+          pad(`I : ${curIntensity.toFixed(1)} mm/j`),
+          pad(`Status : ${lcdCond}`),
+        ],
+        // Halaman 2
+        [
+          pad(`${lcdHH}:${lcdMM}`),
+          pad('DURASI HUJAN'),
+          pad(`${durationSec} detik`),
+          pad(''),
+        ],
+      ];
+
+      return (
+        <div className="rounded-2xl overflow-hidden" style={{ background: '#111827', border: '2px solid #374151', boxShadow: '0 4px 24px rgba(0,0,0,0.6)' }}>
+          {/* Label bezel */}
+          <div className="flex items-center justify-between px-3 py-1.5" style={{ background: '#1f2937' }}>
+            <span style={{ color: '#9ca3af', fontFamily: 'monospace', fontSize: '10px', letterSpacing: '0.1em' }}>LCD 20×4</span>
+            <span style={{ color: '#6b7280', fontFamily: 'monospace', fontSize: '9px' }}>I²C · 0x27</span>
+          </div>
+
+          {/* Layar LCD */}
+          <div className="px-3 pb-3 pt-2" style={{ background: '#0a1628' }}>
+            <div
+              style={{
+                background: '#001a4d',
+                borderRadius: '4px',
+                padding: '10px 12px',
+                boxShadow: 'inset 0 2px 8px rgba(0,0,255,0.15), 0 0 16px rgba(0,80,255,0.08)',
+                fontFamily: '"Courier New", Courier, monospace',
+                fontSize: '13px',
+                lineHeight: '1.65',
+                letterSpacing: '0.07em',
+                color: '#a8d8ff',
+                whiteSpace: 'pre',
+                overflowX: 'hidden',
+                minWidth: 0,
+              }}
+              aria-label="LCD Display 20x4"
+              role="status"
+            >
+              {pages[lcdPage].map((row, i) => (
+                <div key={i} style={{ display: 'block', textShadow: '0 0 6px rgba(100,180,255,0.6)' }}>
+                  {row}
+                </div>
+              ))}
+            </div>
+
+            {/* Dot indikator halaman */}
+            <div className="flex justify-center gap-2 mt-2">
+              {[0, 1, 2].map(i => (
+                <button
+                  key={i}
+                  onClick={() => goToPage(i)}
+                  aria-label={`Halaman LCD ${i + 1}`}
+                  style={{
+                    width: '8px',
+                    height: '8px',
+                    borderRadius: '50%',
+                    border: 'none',
+                    cursor: 'pointer',
+                    background: i === lcdPage ? '#60a5fa' : '#1e3a5f',
+                    boxShadow: i === lcdPage ? '0 0 6px rgba(96,165,250,0.8)' : 'none',
+                    padding: 0,
+                    transition: 'all 0.25s',
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     // ── Komponen Utama: IoT Simulation ──────────────────────────
     function IoTSimulation() {
       const prefersReduced = typeof window !== 'undefined'
@@ -1974,6 +2113,9 @@
       // curIntensity: snapshot tiap 5 menit-data, ditahan sampai update berikutnya
       const [curIntensity, setCurIntensity]   = useState(0);
       const [lastTipTime, setLastTipTime]     = useState(null);
+      // State untuk LCD Display (read-only consumer — dihitung di sini, dibaca LCD)
+      const [lastClosedMinMm, setLastClosedMinMm] = useState(0); // mm menit-sim terakhir yang selesai
+      const [tipCurrentMin,   setTipCurrentMin]   = useState(0); // tip di menit-sim yang sedang berjalan
 
       // Refs
       const intervalRef      = useRef(null);
@@ -2065,6 +2207,8 @@
         setReplayDone(false);
         setReplayMinIdx(0);
         setReplaySubTip(0);
+        setLastClosedMinMm(0);
+        setTipCurrentMin(0);
       };
 
       useEffect(() => { resetState(); }, [simMode, labPreset]);
@@ -2143,6 +2287,7 @@
             fireTip(minIdx);
             subTip++;
             setReplaySubTip(subTip);
+            setTipCurrentMin(subTip); // LCD: tip di menit yang sedang berjalan
           }
 
           if (subTip >= tipsThisMin) {
@@ -2150,6 +2295,10 @@
             const dur = (lastTipMinRef.current - firstTipMinRef.current + 1) * 60;
             simDurRef.current = dur;
             setDurationSec(dur);
+            // LCD: catat mm menit yang baru selesai, reset tip menit berjalan
+            const closedMm = +(tipsThisMin * MM_PER_TIP).toFixed(4);
+            setLastClosedMinMm(closedMm);
+            setTipCurrentMin(0);
             updateIntensitySnapshot(minIdx);
             minIdx++;
             subTip = 0;
@@ -2200,6 +2349,8 @@
             setTips(prev => prev + newTips);
             setLastTipTime(Date.now());
             rainActiveRef.current = true;
+            // LCD: perbarui tip menit berjalan (estimasi dari curMinMmRef)
+            setTipCurrentMin(Math.round(curMinMmRef.current / MM_PER_TIP));
           }
 
           // Menit simulasi: while (simTime >= (menitSelesai + 1) * 60)
@@ -2212,6 +2363,9 @@
             updatedBars.push(val);
             closedMinRef.current++;
             barUpdated = true;
+            // LCD: catat mm menit yang baru ditutup, reset tip menit berjalan
+            setLastClosedMinMm(val);
+            setTipCurrentMin(0);
 
             if (closedMinRef.current % INTENSITY_WINDOW_MIN === 0) {
               const slice5 = updatedBars.slice(-INTENSITY_WINDOW_MIN);
@@ -2477,7 +2631,7 @@
           )}
 
           {/* ── Main Visualisation Grid ── */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {/* Tipping bucket animation */}
             <div className="glass-panel rounded-2xl p-5 flex flex-col items-center gap-3">
               <h4 className="text-sm font-bold text-emerald-300 self-start">🪣 Tipping Bucket</h4>
@@ -2514,6 +2668,20 @@
               simMode={simMode}
               condition={condition}
               intCat={intCat}
+            />
+
+            {/* LCD 20×4 */}
+            <LCDDisplay
+              simMode={simMode}
+              labPreset={labPreset}
+              replayMinIdx={replayMinIdx}
+              simTimeRef={simTimeRef}
+              barData={barData}
+              lastClosedMinMm={lastClosedMinMm}
+              tipCurrentMin={simMode === 'replay' ? replaySubTip : tipCurrentMin}
+              totalMm={totalMm}
+              durationSec={durationSec}
+              curIntensity={curIntensity}
             />
           </div>
 
