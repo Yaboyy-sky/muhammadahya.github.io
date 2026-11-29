@@ -1951,14 +1951,40 @@
     // Hanya membaca props — tidak menghitung ulang logika simulasi.
     const LCD_BASE_MIN = { '50 mL': 952, '100 mL': 1010, '150 mL': 1038 };
 
+    // Helper waktu WITA (Asia/Makassar) untuk jam Mode 2 & timestamp Telegram
+    function getWitaNow() {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Makassar',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(new Date());
+      const map = {};
+      parts.forEach(p => { if (p.type !== 'literal') map[p.type] = p.value; });
+      const hour = parseInt(map.hour, 10) % 24;
+      const minute = parseInt(map.minute, 10);
+      return {
+        baseMinuteOfDay: hour * 60 + minute,
+        year: parseInt(map.year, 10),
+        month: parseInt(map.month, 10),
+        day: parseInt(map.day, 10),
+        dateStr: `${map.year}-${map.month}-${map.day}`,
+      };
+    }
+
     function LCDDisplay({
-      simMode, labPreset, replayMinIdx, simTimeRef,
+      simMode, labPreset, replayMinIdx, simTimeRef, simBaseWita,
       barData, lastClosedMinMm, tipCurrentMin,
       totalMm, durationSec, curIntensity, kondisi,
     }) {
-      const [lcdPage, setLcdPage]     = useState(0);
+      const [lcdPage, setLcdPage]       = useState(0);
       // pageKey dipakai untuk mereset interval saat dot diklik
-      const [pageKey, setPageKey]     = useState(0);
+      const [pageKey, setPageKey]       = useState(0);
+      // Jam WITA nyata (hanya untuk tampilan Mode 2 sebelum Mulai pertama setelah Reset)
+      const [liveWitaMin, setLiveWitaMin] = useState(() => getWitaNow().baseMinuteOfDay);
 
       // Auto-cycle tiap 5 detik nyata; berjalan terus walau simulasi jeda
       useEffect(() => {
@@ -1967,6 +1993,16 @@
         }, 5000);
         return () => clearInterval(timer);
       }, [pageKey]);
+
+      // Perbarui jam WITA nyata tiap detik hanya saat Mode 2 belum dimulai (simBaseWita === null)
+      useEffect(() => {
+        if (simMode !== 'sim' || simBaseWita) return;
+        setLiveWitaMin(getWitaNow().baseMinuteOfDay);
+        const witaTimer = setInterval(() => {
+          setLiveWitaMin(getWitaNow().baseMinuteOfDay);
+        }, 1000);
+        return () => clearInterval(witaTimer);
+      }, [simMode, simBaseWita]);
 
       const goToPage = (i) => {
         setLcdPage(i);
@@ -1977,13 +2013,15 @@
       const lcdCond    = kondisi ? kondisi.lcdLabel : 'Tidak hujan';
       const curahJam   = barData.slice(-60).reduce((a, b) => a + b, 0);
 
-      // Jam simulasi: Mode 1 pakai indeks menit terakhir yang diproses, Mode 2 pakai simTimeRef.current
+      // Jam simulasi: Mode 1 pakai jam rekaman, Mode 2 pakai WITA (live sebelum Mulai, lalu base + simTime)
       let simTotalMin;
       if (simMode === 'replay') {
         const maxMinIdx = (LAB_PRESETS[labPreset] ? LAB_PRESETS[labPreset].tipsPerMin.length : 1) - 1;
         simTotalMin = (LCD_BASE_MIN[labPreset] || 952) + Math.min(replayMinIdx, maxMinIdx);
+      } else if (simBaseWita) {
+        simTotalMin = simBaseWita.baseMinuteOfDay + Math.floor((simTimeRef ? simTimeRef.current : 0) / 60);
       } else {
-        simTotalMin = 600 + Math.floor((simTimeRef ? simTimeRef.current : 0) / 60);
+        simTotalMin = liveWitaMin;
       }
       const lcdHH = String(Math.floor(simTotalMin / 60) % 24).padStart(2, '0');
       const lcdMM = String(simTotalMin % 60).padStart(2, '0');
@@ -2109,6 +2147,8 @@
       // State untuk LCD Display (read-only consumer — dihitung di sini, dibaca LCD)
       const [lastClosedMinMm, setLastClosedMinMm] = useState(0); // mm menit-sim terakhir yang selesai
       const [tipCurrentMin,   setTipCurrentMin]   = useState(0); // tip di menit-sim yang sedang berjalan
+      // Base waktu WITA saat Mulai pertama Mode 2 setelah Reset (untuk LCD & Telegram)
+      const [simBaseWita,     setSimBaseWita]     = useState(null);
 
       // Refs
       const intervalRef      = useRef(null);
@@ -2131,6 +2171,7 @@
       const firstTipSimTimeRef  = useRef(null); // simTime saat tip pertama
       const closedMinRef        = useRef(0);    // menit simulasi yang sudah ditutup
       const curMinMmRef         = useRef(0);    // curah (mm) di menit simulasi yang sedang berjalan
+      const simBaseWitaRef      = useRef(null); // base waktu WITA Mode 2 (jam & tanggal)
       const intensityRef        = useRef(intensity);
       const simSpeedRef         = useRef(simSpeed);
 
@@ -2192,6 +2233,7 @@
         firstTipSimTimeRef.current = null;
         closedMinRef.current       = 0;
         curMinMmRef.current        = 0;
+        simBaseWitaRef.current     = null;
 
         setReplayRunning(false);
         setSimRunning(false);
@@ -2200,6 +2242,7 @@
         setReplaySubTip(0);
         setLastClosedMinMm(0);
         setTipCurrentMin(0);
+        setSimBaseWita(null);
       };
 
       useEffect(() => { resetState(); }, [simMode, labPreset]);
@@ -2308,6 +2351,11 @@
 
       // ── MODE 2: Simulasi (SATU Jam Simulasi) ───────────────────
       const startSim = () => {
+        if (!simBaseWitaRef.current) {
+          const base = getWitaNow();
+          simBaseWitaRef.current = base;
+          setSimBaseWita(base);
+        }
         setSimRunning(true);
         let lastTick = Date.now();
 
@@ -2668,6 +2716,7 @@
               labPreset={labPreset}
               replayMinIdx={replayMinIdx}
               simTimeRef={simTimeRef}
+              simBaseWita={simBaseWita}
               barData={barData}
               lastClosedMinMm={lastClosedMinMm}
               tipCurrentMin={simMode === 'replay' ? replaySubTip : tipCurrentMin}
