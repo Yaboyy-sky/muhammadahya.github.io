@@ -1953,6 +1953,7 @@
 
     // Helper waktu WITA (Asia/Makassar) untuk jam Mode 2 & timestamp Telegram
     function getWitaNow() {
+      const now = new Date();
       const parts = new Intl.DateTimeFormat('en-GB', {
         timeZone: 'Asia/Makassar',
         year: 'numeric',
@@ -1961,18 +1962,37 @@
         hour: '2-digit',
         minute: '2-digit',
         hour12: false,
-      }).formatToParts(new Date());
+      }).formatToParts(now);
       const map = {};
       parts.forEach(p => { if (p.type !== 'literal') map[p.type] = p.value; });
       const hour = parseInt(map.hour, 10) % 24;
       const minute = parseInt(map.minute, 10);
       return {
+        epochMs: now.getTime(),
         baseMinuteOfDay: hour * 60 + minute,
         year: parseInt(map.year, 10),
         month: parseInt(map.month, 10),
         day: parseInt(map.day, 10),
         dateStr: `${map.year}-${map.month}-${map.day}`,
       };
+    }
+
+    // Format timestamp WITA untuk balasan /status TelegramMock (detik selalu :00)
+    function formatWitaTimestamp(dateObj) {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Makassar',
+        weekday: 'short',
+        month: 'short',
+        day: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).formatToParts(dateObj);
+      const m = {};
+      parts.forEach(p => { if (p.type !== 'literal') m[p.type] = p.value; });
+      const hh = String(parseInt(m.hour, 10) % 24).padStart(2, '0');
+      return `${m.weekday} ${m.month} ${m.day} ${m.year} ${hh}:${m.minute}:00 GMT+0800 (Central Indonesia Time)`;
     }
 
     function LCDDisplay({
@@ -2114,6 +2134,282 @@
       );
     }
 
+    // ── Komponen TelegramMock ───────────────────────────────────
+    // Hanya membaca state/ref yang sudah ada — tidak menghitung ulang simulasi.
+    function TelegramMock({
+      simMode, labPreset, replayMinIdx, replayRunning, replayDone,
+      simTimeRef, simBaseWita, simBaseWitaRef,
+      tips, tipCurrentMin, lastClosedMinMm, curIntensity, totalMm, durationSec, kondisi,
+      resetCount, reduced,
+    }) {
+      const [messages, setMessages]   = useState([]);
+      const [inputText, setInputText] = useState('');
+      const chatBoxRef                = useRef(null);
+      const replyTimerRef             = useRef(null);
+      const msgIdRef                  = useRef(1);
+
+      // Bersihkan timer saat unmount (berpindah tab)
+      useEffect(() => {
+        return () => {
+          if (replyTimerRef.current) clearTimeout(replyTimerRef.current);
+        };
+      }, []);
+
+      // Kosongkan riwayat chat saat reset, ganti mode, atau ganti preset
+      useEffect(() => {
+        if (replyTimerRef.current) {
+          clearTimeout(replyTimerRef.current);
+          replyTimerRef.current = null;
+        }
+        setMessages([]);
+        setInputText('');
+      }, [simMode, labPreset, resetCount]);
+
+      // Auto-scroll ke pesan terbaru di dalam container chat
+      useEffect(() => {
+        if (chatBoxRef.current) {
+          chatBoxRef.current.scrollTop = chatBoxRef.current.scrollHeight;
+        }
+      }, [messages]);
+
+      // Jam "HH:MM" yang sama persis dengan jam LCD saat ini
+      const getCurrentLcdClock = () => {
+        let simTotalMin;
+        if (simMode === 'replay') {
+          const maxMinIdx = (LAB_PRESETS[labPreset] ? LAB_PRESETS[labPreset].tipsPerMin.length : 1) - 1;
+          simTotalMin = (LCD_BASE_MIN[labPreset] || 952) + Math.min(replayMinIdx, maxMinIdx);
+        } else if (simBaseWitaRef && simBaseWitaRef.current) {
+          simTotalMin = simBaseWitaRef.current.baseMinuteOfDay + Math.floor((simTimeRef ? simTimeRef.current : 0) / 60);
+        } else {
+          simTotalMin = getWitaNow().baseMinuteOfDay;
+        }
+        const hh = String(Math.floor(simTotalMin / 60) % 24).padStart(2, '0');
+        const mm = String(simTotalMin % 60).padStart(2, '0');
+        return { hh, mm, label: `${hh}:${mm}` };
+      };
+
+      // Timestamp WITA untuk balasan /status
+      const getStatusTimestamp = () => {
+        if (simMode === 'replay') {
+          const { hh, mm } = getCurrentLcdClock();
+          // 50 mL: Tue Jul 07 2026; 100 mL & 150 mL: Wed Jul 08 2026 (WITA = UTC+8)
+          const dayNum = labPreset === '50 mL' ? 7 : 8;
+          const utcMs = Date.UTC(2026, 6, dayNum, parseInt(hh, 10) - 8, parseInt(mm, 10), 0);
+          return formatWitaTimestamp(new Date(utcMs));
+        }
+        const baseEpoch = simBaseWitaRef && simBaseWitaRef.current ? simBaseWitaRef.current.epochMs : Date.now();
+        const simSec = Math.floor(simTimeRef ? simTimeRef.current : 0);
+        return formatWitaTimestamp(new Date(baseEpoch + simSec * 1000));
+      };
+
+      const buildBotReply = (cmd) => {
+        if (cmd === '/start') {
+          return {
+            boldFirstLine: true,
+            lines: [
+              'Sistem Pemantauan Curah Hujan Telah Aktif',
+              'Halo, terima kasih telah menggunakan layanan ini',
+              'Ketik /help untuk informasi perintah yang tersedia',
+            ],
+          };
+        }
+        if (cmd === '/help') {
+          return {
+            boldFirstLine: true,
+            lines: [
+              'Daftar Perintah Bot',
+              '/start – Mulai Bot',
+              '/status – Data hujan terbaru',
+              '/help – Bantuan',
+            ],
+          };
+        }
+        if (cmd === '/status') {
+          const hasData = simMode === 'replay'
+            ? (replayRunning || replayDone || replayMinIdx > 0 || tips > 0)
+            : (simBaseWita !== null);
+
+          if (!hasData) {
+            return {
+              boldFirstLine: false,
+              lines: ['Belum ada data di Google Sheets'],
+            };
+          }
+
+          const statusText = kondisi ? kondisi.lcdLabel : 'Tidak hujan';
+          return {
+            boldFirstLine: true,
+            lines: [
+              'Data Curah Hujan Terbaru',
+              'Lokasi: Contoh (simulasi)',
+              getStatusTimestamp(),
+              `Tip: ${tipCurrentMin}`,
+              `Curah/menit: ${lastClosedMinMm.toFixed(2)} mm`,
+              `Intensitas: ${curIntensity.toFixed(2)} mm/jam`,
+              `Total Hari Ini: ${totalMm.toFixed(2)} mm`,
+              `Durasi Hujan: ${durationSec} detik`,
+              `Status: ${statusText}`,
+            ],
+          };
+        }
+        return {
+          boldFirstLine: false,
+          lines: [
+            'Perintah tidak dikenal ❌',
+            'Gunakan /help',
+          ],
+        };
+      };
+
+      const sendCommand = (rawText) => {
+        const trimmed = String(rawText).trim();
+        if (!trimmed) return;
+
+        const cmd = trimmed.toLowerCase();
+        const timeStr = getCurrentLcdClock().label;
+        const userMsg = {
+          id: msgIdRef.current++,
+          sender: 'user',
+          boldFirstLine: false,
+          lines: [trimmed],
+          time: timeStr,
+        };
+        const reply = buildBotReply(cmd);
+        const botMsg = {
+          id: msgIdRef.current++,
+          sender: 'bot',
+          boldFirstLine: reply.boldFirstLine,
+          lines: reply.lines,
+          time: timeStr,
+        };
+
+        setMessages(prev => [...prev, userMsg]);
+        setInputText('');
+
+        if (replyTimerRef.current) clearTimeout(replyTimerRef.current);
+        const delay = reduced ? 0 : 120;
+        replyTimerRef.current = setTimeout(() => {
+          setMessages(prev => [...prev, botMsg]);
+          replyTimerRef.current = null;
+        }, delay);
+      };
+
+      const handleSubmit = (e) => {
+        e.preventDefault();
+        sendCommand(inputText);
+      };
+
+      // Render teks baris dengan perintah (/start, /help, /status) berwarna biru & bisa diklik
+      const renderLineWithCommands = (line) => {
+        const parts = line.split(/(\/(?:start|help|status)\b)/g);
+        return parts.map((part, idx) => {
+          if (part === '/start' || part === '/help' || part === '/status') {
+            return (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => sendCommand(part)}
+                className="text-sky-400 hover:text-sky-300 hover:underline font-mono cursor-pointer bg-transparent border-0 p-0 inline"
+              >
+                {part}
+              </button>
+            );
+          }
+          return <span key={idx}>{part}</span>;
+        });
+      };
+
+      return (
+        <div className="glass-panel rounded-2xl overflow-hidden border border-emerald-500/20">
+          {/* Header bergaya Telegram */}
+          <div className="flex items-center gap-3 px-4 py-3 bg-[#17212b] border-b border-slate-700/60">
+            <div className="w-9 h-9 rounded-full bg-gradient-to-br from-emerald-500 to-sky-600 flex items-center justify-center text-white text-base shrink-0 shadow-sm" aria-hidden="true">
+              🤖
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-white truncate">Bot Monitoring Curah Hujan</div>
+              <div className="text-[11px] text-sky-400/90 font-mono truncate">mockup antarmuka Telegram</div>
+            </div>
+          </div>
+
+          {/* Area pesan */}
+          <div
+            ref={chatBoxRef}
+            className="h-64 overflow-y-auto px-3 sm:px-4 py-3 space-y-2.5 bg-[#0e1621]"
+            aria-label="Riwayat chat Telegram"
+          >
+            {messages.length === 0 && (
+              <div className="h-full flex items-center justify-center text-center text-xs text-slate-500 px-4">
+                Klik tombol cepat (/start, /help, /status) atau ketik perintah di bawah untuk mencoba bot.
+              </div>
+            )}
+            {messages.map(msg => {
+              const isUser = msg.sender === 'user';
+              return (
+                <div key={msg.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
+                  <div
+                    className={`max-w-[88%] sm:max-w-[78%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed break-words shadow-sm ${
+                      isUser
+                        ? 'bg-emerald-800/85 text-white rounded-br-sm border border-emerald-500/30'
+                        : 'bg-[#182533] text-slate-200 rounded-bl-sm border border-slate-700/50'
+                    }`}
+                  >
+                    <div className="space-y-0.5">
+                      {msg.lines.map((line, i) => (
+                        <div key={i} className={i === 0 && msg.boldFirstLine ? 'font-bold text-white' : ''}>
+                          {isUser ? line : renderLineWithCommands(line)}
+                        </div>
+                      ))}
+                    </div>
+                    <div className={`text-[10px] mt-1 font-mono text-right ${isUser ? 'text-emerald-200/80' : 'text-slate-400'}`}>
+                      {msg.time}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Baris tombol cepat + input perintah */}
+          <div className="p-3 bg-[#17212b] border-t border-slate-700/60 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] text-slate-400 font-mono">Perintah cepat:</span>
+              {['/start', '/help', '/status'].map(cmd => (
+                <button
+                  key={cmd}
+                  type="button"
+                  onClick={() => sendCommand(cmd)}
+                  className="px-2.5 py-1 rounded-lg text-xs font-mono bg-[#242f3d] hover:bg-sky-600/30 text-sky-400 border border-sky-500/30 transition-colors cursor-pointer"
+                >
+                  {cmd}
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={handleSubmit} className="flex gap-2">
+              <input
+                type="text"
+                value={inputText}
+                onChange={e => setInputText(e.target.value)}
+                placeholder="Ketik /start, /help, atau /status..."
+                className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#0e1621] border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+              />
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white shrink-0 transition-all cursor-pointer"
+              >
+                Kirim
+              </button>
+            </form>
+
+            <p className="text-[10px] text-slate-400 leading-relaxed">
+              Sistem asli: ESP32 -&gt; Google Apps Script -&gt; Google Sheets -&gt; Telegram Bot. Bot hanya membalas /start, /help, /status (tidak mengirim notifikasi otomatis). Balasan /status adalah cuplikan saat perintah dikirim dan tidak berubah sendiri.
+            </p>
+          </div>
+        </div>
+      );
+    }
+
     // ── Komponen Utama: IoT Simulation ──────────────────────────
     function IoTSimulation() {
       const prefersReduced = typeof window !== 'undefined'
@@ -2149,6 +2445,7 @@
       const [tipCurrentMin,   setTipCurrentMin]   = useState(0); // tip di menit-sim yang sedang berjalan
       // Base waktu WITA saat Mulai pertama Mode 2 setelah Reset (untuk LCD & Telegram)
       const [simBaseWita,     setSimBaseWita]     = useState(null);
+      const [resetCount,      setResetCount]      = useState(0);
 
       // Refs
       const intervalRef      = useRef(null);
@@ -2243,6 +2540,7 @@
         setLastClosedMinMm(0);
         setTipCurrentMin(0);
         setSimBaseWita(null);
+        setResetCount(c => c + 1);
       };
 
       useEffect(() => { resetState(); }, [simMode, labPreset]);
@@ -2726,6 +3024,27 @@
               kondisi={kondisi}
             />
           </div>
+
+          {/* Telegram Bot Mockup (lebar penuh di bawah panel ESP32 & LCD) */}
+          <TelegramMock
+            simMode={simMode}
+            labPreset={labPreset}
+            replayMinIdx={replayMinIdx}
+            replayRunning={replayRunning}
+            replayDone={replayDone}
+            simTimeRef={simTimeRef}
+            simBaseWita={simBaseWita}
+            simBaseWitaRef={simBaseWitaRef}
+            tips={tips}
+            tipCurrentMin={simMode === 'replay' ? replaySubTip : tipCurrentMin}
+            lastClosedMinMm={lastClosedMinMm}
+            curIntensity={curIntensity}
+            totalMm={totalMm}
+            durationSec={durationSec}
+            kondisi={kondisi}
+            resetCount={resetCount}
+            reduced={prefersReduced}
+          />
 
           {/* Bar chart */}
           <div className="glass-panel rounded-2xl p-5">
