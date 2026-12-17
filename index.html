@@ -80,6 +80,8 @@
 
   <!-- Three.js CDN (3D WebGL Globe di Hero) -->
   <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+  <!-- TopoJSON Client CDN (konversi peta daratan world-atlas ke GeoJSON) -->
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
 
   <style>
     :root {
@@ -1005,7 +1007,7 @@
         globeGroup.rotation.x = 0.18;
         scene.add(globeGroup);
 
-        // 1. Bola dasar globe (hijau gelap / teal / navy + Fresnel glow tepi)
+        // 1. Bola dasar globe (hijau gelap / teal / navy + Fresnel glow tepi + tekstur daratan)
         const sphereGeo = new THREE.SphereGeometry(1, 48, 48);
         const sphereMat = new THREE.ShaderMaterial({
           uniforms: {
@@ -1013,13 +1015,17 @@
             uMidColor:     { value: new THREE.Color('#072c22') },
             uEmeraldGlow:  { value: new THREE.Color('#10b981') },
             uPurpleAurora: { value: new THREE.Color('#8b5cf6') },
+            uLandTex:      { value: null },
+            uHasLand:      { value: 0.0 },
           },
           vertexShader: `
             varying vec3 vNormal;
             varying vec3 vViewDir;
             varying vec3 vPos;
+            varying vec2 vUv;
             void main() {
               vPos = position;
+              vUv = uv;
               vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
               vNormal = normalize(normalMatrix * normal);
               vViewDir = normalize(-mvPos.xyz);
@@ -1031,15 +1037,26 @@
             uniform vec3 uMidColor;
             uniform vec3 uEmeraldGlow;
             uniform vec3 uPurpleAurora;
+            uniform sampler2D uLandTex;
+            uniform float uHasLand;
             varying vec3 vNormal;
             varying vec3 vViewDir;
             varying vec3 vPos;
+            varying vec2 vUv;
             void main() {
-              float fresnel = pow(1.0 - max(dot(vNormal, vViewDir), 0.0), 2.6);
+              float facing = max(dot(vNormal, vViewDir), 0.0);
+              float fresnel = pow(1.0 - facing, 2.6);
               float auroraBand = smoothstep(-0.2, 0.85, vPos.y) * 0.65 + 0.35;
               vec3 base = mix(uCoreColor, uMidColor, smoothstep(-1.0, 1.0, vPos.y) * 0.65);
+
+              // Daratan dari CanvasTexture: hijau terang di sisi kamera, redup di tepi; lautan tetap transparan
+              vec4 landSample = uHasLand > 0.5 ? texture2D(uLandTex, vUv) : vec4(0.0);
+              float landLight = 0.25 + 0.85 * pow(facing, 0.85);
+              vec3 landColor = landSample.rgb * landLight;
+              vec3 colorWithLand = mix(base, max(base, landColor), landSample.a * (0.45 + 0.55 * facing));
+
               vec3 rimColor = mix(uEmeraldGlow, uPurpleAurora, auroraBand * 0.55);
-              vec3 color = mix(base, rimColor, fresnel * 0.85);
+              vec3 color = mix(colorWithLand, rimColor, fresnel * 0.85);
               gl_FragColor = vec4(color, 0.94);
             }
           `,
@@ -1161,17 +1178,25 @@
         const dotPoints = new THREE.Points(dotGeo, dotMat);
         globeGroup.add(dotPoints);
 
-        // 5. Marker Pulau Kalimantan (-1, 114)
-        const latLonToVec3 = (lat, lon, r) => {
+        // 5. Satu fungsi konversi lat/lon -> posisi 3D & koordinat UV tekstur (konsisten)
+        const latLonToCoords = (lat, lon, r = 1) => {
+          const u     = (lon + 180) / 360;
+          const v     = (lat + 90) / 180;
           const phi   = (90 - lat) * (Math.PI / 180);
-          const theta = (lon + 180) * (Math.PI / 180);
-          return new THREE.Vector3(
-            -r * Math.sin(phi) * Math.cos(theta),
-             r * Math.cos(phi),
-             r * Math.sin(phi) * Math.sin(theta)
-          );
+          const theta = u * Math.PI * 2;
+          return {
+            u,
+            v,
+            vec3: new THREE.Vector3(
+              -r * Math.sin(phi) * Math.cos(theta),
+               r * Math.cos(phi),
+               r * Math.sin(phi) * Math.sin(theta)
+            ),
+          };
         };
-        const markerPos    = latLonToVec3(-1, 114, 1.015);
+
+        // Marker Pulau Kalimantan (-1, 114)
+        const markerPos    = latLonToCoords(-1, 114, 1.015).vec3;
         const markerGeo    = new THREE.SphereGeometry(0.025, 16, 16);
         const markerMat    = new THREE.MeshBasicMaterial({ color: '#10b981' });
         const markerMesh   = new THREE.Mesh(markerGeo, markerMat);
@@ -1191,6 +1216,129 @@
         pulseMesh.position.copy(markerPos);
         pulseMesh.lookAt(markerPos.clone().multiplyScalar(2));
         globeGroup.add(pulseMesh);
+
+        // 6. Muat data daratan dari CDN sekali saja dan gambar ke CanvasTexture equirectangular
+        let landTexture = null;
+        let isDisposed  = false;
+        const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+
+        const buildLandTexture = (landGeoJson) => {
+          const isMob = window.innerWidth < 768;
+          const texW  = isMob ? 1024 : 2048;
+          const texH  = isMob ? 512  : 1024;
+
+          const texCanvas = document.createElement('canvas');
+          texCanvas.width  = texW;
+          texCanvas.height = texH;
+          const ctx = texCanvas.getContext('2d');
+          if (!ctx) return null;
+
+          // Mask offscreen untuk deteksi titik di dalam poligon daratan (O(1) per titik)
+          const maskW = 720;
+          const maskH = 360;
+          const maskCanvas = document.createElement('canvas');
+          maskCanvas.width  = maskW;
+          maskCanvas.height = maskH;
+          const maskCtx = maskCanvas.getContext('2d');
+          if (!maskCtx) return null;
+
+          const drawRings = (targetCtx, rings, w, h, doFill, doStroke) => {
+            targetCtx.beginPath();
+            for (let rIdx = 0; rIdx < rings.length; rIdx++) {
+              const ring = rings[rIdx];
+              let prevLon = null;
+              for (let pIdx = 0; pIdx < ring.length; pIdx++) {
+                const lon = ring[pIdx][0];
+                const lat = ring[pIdx][1];
+                const { u, v } = latLonToCoords(lat, lon);
+                const px = u * w;
+                const py = (1 - v) * h;
+                if (pIdx === 0 || (prevLon !== null && Math.abs(lon - prevLon) > 180)) {
+                  targetCtx.moveTo(px, py);
+                } else {
+                  targetCtx.lineTo(px, py);
+                }
+                prevLon = lon;
+              }
+            }
+            if (doFill) targetCtx.fill('evenodd');
+            if (doStroke) targetCtx.stroke();
+          };
+
+          const features = landGeoJson.type === 'FeatureCollection'
+            ? landGeoJson.features
+            : [landGeoJson];
+
+          maskCtx.fillStyle = '#ffffff';
+          ctx.strokeStyle   = 'rgba(16, 185, 129, 0.16)';
+          ctx.lineWidth     = isMob ? 0.8 : 1.1;
+
+          for (let f = 0; f < features.length; f++) {
+            const geom = features[f].geometry;
+            if (!geom) continue;
+            if (geom.type === 'Polygon') {
+              drawRings(maskCtx, geom.coordinates, maskW, maskH, true, false);
+              drawRings(ctx, geom.coordinates, texW, texH, false, true);
+            } else if (geom.type === 'MultiPolygon') {
+              for (let p = 0; p < geom.coordinates.length; p++) {
+                drawRings(maskCtx, geom.coordinates[p], maskW, maskH, true, false);
+                drawRings(ctx, geom.coordinates[p], texW, texH, false, true);
+              }
+            }
+          }
+
+          const maskPixels = maskCtx.getImageData(0, 0, maskW, maskH).data;
+          const stepDeg = 2.2;
+          const dotRadius = isMob ? 1.25 : 2.15;
+
+          for (let lat = -88; lat <= 88; lat += stepDeg) {
+            for (let lon = -180; lon < 180; lon += stepDeg) {
+              const { u, v } = latLonToCoords(lat, lon);
+              const mx = Math.min(maskW - 1, Math.max(0, Math.floor(u * maskW)));
+              const my = Math.min(maskH - 1, Math.max(0, Math.floor((1 - v) * maskH)));
+              const alpha = maskPixels[(my * maskW + mx) * 4 + 3];
+              if (alpha > 128) {
+                // Variasi opasitas deterministik menggunakan warna palet #10b981
+                const hash = Math.abs(Math.sin(lat * 12.9898 + lon * 78.233) * 43758.5453) % 1;
+                const op = 0.36 + hash * 0.54;
+                ctx.fillStyle = `rgba(16, 185, 129, ${op.toFixed(2)})`;
+                ctx.beginPath();
+                ctx.arc(u * texW, (1 - v) * texH, dotRadius, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+          }
+
+          const tex = new THREE.CanvasTexture(texCanvas);
+          tex.needsUpdate = true;
+          return tex;
+        };
+
+        if (typeof window.topojson !== 'undefined' && typeof fetch === 'function') {
+          fetch('https://cdn.jsdelivr.net/npm/world-atlas@2/land-110m.json', abortCtrl ? { signal: abortCtrl.signal } : undefined)
+            .then(res => (res.ok ? res.json() : null))
+            .then(topology => {
+              if (isDisposed || !topology || !topology.objects || !topology.objects.land) return;
+              const landGeo = window.topojson.feature(topology, topology.objects.land);
+              const tex = buildLandTexture(landGeo);
+              if (isDisposed) {
+                if (tex) tex.dispose();
+                return;
+              }
+              if (tex) {
+                landTexture = tex;
+                sphereMat.uniforms.uLandTex.value = tex;
+                sphereMat.uniforms.uHasLand.value = 1.0;
+                if (prefersReduced) {
+                  globeGroup.updateMatrixWorld(true);
+                  renderer.render(scene, camera);
+                }
+              }
+            })
+            .catch(() => {
+              // Offline atau diblokir: biarkan globe tampil polos tanpa error di Console
+            });
+        }
 
         // State animasi & visibilitas
         let isVisible    = true;
@@ -1310,11 +1458,14 @@
         }
 
         return () => {
+          isDisposed = true;
+          if (abortCtrl) abortCtrl.abort();
           if (rafId !== null) cancelAnimationFrame(rafId);
           observer.disconnect();
           window.removeEventListener('mousemove', handleMouseMove);
           window.removeEventListener('resize', handleResize);
           document.removeEventListener('visibilitychange', handleVisibility);
+          if (landTexture) landTexture.dispose();
           sphereGeo.dispose();
           sphereMat.dispose();
           atmoGeo.dispose();
