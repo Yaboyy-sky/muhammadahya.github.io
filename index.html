@@ -1217,15 +1217,15 @@
         pulseMesh.lookAt(markerPos.clone().multiplyScalar(2));
         globeGroup.add(pulseMesh);
 
-        // 6. Muat data daratan dari CDN sekali saja dan gambar ke CanvasTexture equirectangular
+        // 6. Muat data daratan & batas negara dari CDN sekali saja (dengan fallback)
         let landTexture = null;
         let isDisposed  = false;
         const abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
 
-        const buildLandTexture = (landGeoJson) => {
+        const buildLandTexture = (landGeoJson, countriesTopo) => {
           const isMob = window.innerWidth < 768;
-          const texW  = isMob ? 1024 : 2048;
-          const texH  = isMob ? 512  : 1024;
+          const texW  = isMob ? 2048 : 4096;
+          const texH  = isMob ? 1024 : 2048;
 
           const texCanvas = document.createElement('canvas');
           texCanvas.width  = texW;
@@ -1233,17 +1233,9 @@
           const ctx = texCanvas.getContext('2d');
           if (!ctx) return null;
 
-          // Mask offscreen untuk deteksi titik di dalam poligon daratan (O(1) per titik)
-          const maskW = 720;
-          const maskH = 360;
-          const maskCanvas = document.createElement('canvas');
-          maskCanvas.width  = maskW;
-          maskCanvas.height = maskH;
-          const maskCtx = maskCanvas.getContext('2d');
-          if (!maskCtx) return null;
-
-          const drawRings = (targetCtx, rings, w, h, doFill, doStroke) => {
-            targetCtx.beginPath();
+          // Gambar ring poligon atau garis menggunakan latLonToCoords yang sama dengan marker
+          const traceLines = (rings, w, h) => {
+            ctx.beginPath();
             for (let rIdx = 0; rIdx < rings.length; rIdx++) {
               const ring = rings[rIdx];
               let prevLon = null;
@@ -1254,73 +1246,127 @@
                 const px = u * w;
                 const py = (1 - v) * h;
                 if (pIdx === 0 || (prevLon !== null && Math.abs(lon - prevLon) > 180)) {
-                  targetCtx.moveTo(px, py);
+                  ctx.moveTo(px, py);
                 } else {
-                  targetCtx.lineTo(px, py);
+                  ctx.lineTo(px, py);
                 }
                 prevLon = lon;
               }
             }
-            if (doFill) targetCtx.fill('evenodd');
-            if (doStroke) targetCtx.stroke();
+          };
+
+          const drawGeometry = (geom, doFill, doStroke) => {
+            if (!geom) return;
+            if (geom.type === 'Polygon') {
+              traceLines(geom.coordinates, texW, texH);
+              if (doFill) ctx.fill('evenodd');
+              if (doStroke) ctx.stroke();
+            } else if (geom.type === 'MultiPolygon') {
+              for (let p = 0; p < geom.coordinates.length; p++) {
+                traceLines(geom.coordinates[p], texW, texH);
+                if (doFill) ctx.fill('evenodd');
+                if (doStroke) ctx.stroke();
+              }
+            } else if (geom.type === 'LineString') {
+              traceLines([geom.coordinates], texW, texH);
+              if (doStroke) ctx.stroke();
+            } else if (geom.type === 'MultiLineString') {
+              traceLines(geom.coordinates, texW, texH);
+              if (doStroke) ctx.stroke();
+            }
           };
 
           const features = landGeoJson.type === 'FeatureCollection'
             ? landGeoJson.features
             : [landGeoJson];
 
-          maskCtx.fillStyle = '#ffffff';
-          ctx.strokeStyle   = 'rgba(16, 185, 129, 0.16)';
-          ctx.lineWidth     = isMob ? 0.8 : 1.1;
+          // A. Isi daratan SOLID dengan gradasi halus (#0b3b2e -> #10b981)
+          const landGrad = ctx.createLinearGradient(0, 0, texW, texH);
+          landGrad.addColorStop(0.0, '#0b3b2e');
+          landGrad.addColorStop(0.5, '#10b981');
+          landGrad.addColorStop(1.0, '#0b3b2e');
 
+          ctx.save();
+          ctx.fillStyle   = landGrad;
+          ctx.globalAlpha = 0.62;
           for (let f = 0; f < features.length; f++) {
-            const geom = features[f].geometry;
-            if (!geom) continue;
-            if (geom.type === 'Polygon') {
-              drawRings(maskCtx, geom.coordinates, maskW, maskH, true, false);
-              drawRings(ctx, geom.coordinates, texW, texH, false, true);
-            } else if (geom.type === 'MultiPolygon') {
-              for (let p = 0; p < geom.coordinates.length; p++) {
-                drawRings(maskCtx, geom.coordinates[p], maskW, maskH, true, false);
-                drawRings(ctx, geom.coordinates[p], texW, texH, false, true);
-              }
+            drawGeometry(features[f].geometry, true, false);
+          }
+          ctx.restore();
+
+          // B. Opsional: sorot Indonesia (id "360") sedikit lebih terang
+          if (countriesTopo && countriesTopo.objects && countriesTopo.objects.countries) {
+            const geoms = countriesTopo.objects.countries.geometries || [];
+            const idnGeom = geoms.find(g => String(g.id) === '360');
+            if (idnGeom) {
+              const idnGeoJson = window.topojson.feature(countriesTopo, idnGeom);
+              ctx.save();
+              ctx.fillStyle   = '#10b981';
+              ctx.globalAlpha = 0.78;
+              drawGeometry(idnGeoJson.geometry || idnGeoJson, true, false);
+              ctx.restore();
             }
           }
 
-          const maskPixels = maskCtx.getImageData(0, 0, maskW, maskH).data;
-          const stepDeg = 2.2;
-          const dotRadius = isMob ? 1.25 : 2.15;
+          // C. Garis pantai tipis terang (#10b981, opasitas 0.9)
+          ctx.save();
+          ctx.strokeStyle = 'rgba(16, 185, 129, 0.9)';
+          ctx.lineWidth   = isMob ? 1.4 : 2.2;
+          ctx.lineJoin    = 'round';
+          ctx.lineCap     = 'round';
+          for (let f = 0; f < features.length; f++) {
+            drawGeometry(features[f].geometry, false, true);
+          }
+          ctx.restore();
 
-          for (let lat = -88; lat <= 88; lat += stepDeg) {
-            for (let lon = -180; lon < 180; lon += stepDeg) {
-              const { u, v } = latLonToCoords(lat, lon);
-              const mx = Math.min(maskW - 1, Math.max(0, Math.floor(u * maskW)));
-              const my = Math.min(maskH - 1, Math.max(0, Math.floor((1 - v) * maskH)));
-              const alpha = maskPixels[(my * maskW + mx) * 4 + 3];
-              if (alpha > 128) {
-                // Variasi opasitas deterministik menggunakan warna palet #10b981
-                const hash = Math.abs(Math.sin(lat * 12.9898 + lon * 78.233) * 43758.5453) % 1;
-                const op = 0.36 + hash * 0.54;
-                ctx.fillStyle = `rgba(16, 185, 129, ${op.toFixed(2)})`;
-                ctx.beginPath();
-                ctx.arc(u * texW, (1 - v) * texH, dotRadius, 0, Math.PI * 2);
-                ctx.fill();
-              }
-            }
+          // D. Batas negara (transparan 0.25-0.35)
+          if (countriesTopo && countriesTopo.objects && countriesTopo.objects.countries) {
+            const borders = window.topojson.mesh(
+              countriesTopo,
+              countriesTopo.objects.countries,
+              (a, b) => a !== b
+            );
+            ctx.save();
+            ctx.strokeStyle = 'rgba(16, 185, 129, 0.3)';
+            ctx.lineWidth   = isMob ? 0.9 : 1.3;
+            ctx.lineJoin    = 'round';
+            drawGeometry(borders, false, true);
+            ctx.restore();
           }
 
           const tex = new THREE.CanvasTexture(texCanvas);
+          tex.generateMipmaps = true;
+          tex.minFilter = THREE.LinearMipmapLinearFilter;
+          tex.magFilter = THREE.LinearFilter;
+          tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy() || 1);
           tex.needsUpdate = true;
           return tex;
         };
 
         if (typeof window.topojson !== 'undefined' && typeof fetch === 'function') {
-          fetch('https://cdn.jsdelivr.net/npm/world-atlas@2/land-110m.json', abortCtrl ? { signal: abortCtrl.signal } : undefined)
-            .then(res => (res.ok ? res.json() : null))
-            .then(topology => {
-              if (isDisposed || !topology || !topology.objects || !topology.objects.land) return;
-              const landGeo = window.topojson.feature(topology, topology.objects.land);
-              const tex = buildLandTexture(landGeo);
+          const fetchJson = (url) =>
+            fetch(url, abortCtrl ? { signal: abortCtrl.signal } : undefined)
+              .then(res => (res.ok ? res.json() : null))
+              .catch(() => null);
+
+          (async () => {
+            try {
+              const [land50, countries50] = await Promise.all([
+                fetchJson('https://cdn.jsdelivr.net/npm/world-atlas@2/land-50m.json'),
+                fetchJson('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-50m.json'),
+              ]);
+              if (isDisposed) return;
+
+              let landTopo = land50;
+              if (!landTopo || !landTopo.objects || !landTopo.objects.land) {
+                landTopo = await fetchJson('https://cdn.jsdelivr.net/npm/world-atlas@2/land-110m.json');
+              }
+              if (isDisposed || !landTopo || !landTopo.objects || !landTopo.objects.land) return;
+
+              const landGeo = window.topojson.feature(landTopo, landTopo.objects.land);
+              const countriesValid = countries50 && countries50.objects && countries50.objects.countries ? countries50 : null;
+              const tex = buildLandTexture(landGeo, countriesValid);
+
               if (isDisposed) {
                 if (tex) tex.dispose();
                 return;
@@ -1334,10 +1380,10 @@
                   renderer.render(scene, camera);
                 }
               }
-            })
-            .catch(() => {
-              // Offline atau diblokir: biarkan globe tampil polos tanpa error di Console
-            });
+            } catch (e) {
+              // Offline atau diblokir: tampilkan globe tanpa daratan, tanpa error di Console
+            }
+          })();
         }
 
         // State animasi & visibilitas
@@ -1488,10 +1534,10 @@
         <div
           ref={containerRef}
           aria-hidden="true"
-          className="absolute right-[-10%] sm:right-[-2%] md:right-[2%] lg:right-[4%] top-1/2 -translate-y-1/2 w-[250px] h-[250px] sm:w-[340px] sm:h-[340px] md:w-[440px] md:h-[440px] lg:w-[500px] lg:h-[500px] pointer-events-none z-0 opacity-40 md:opacity-65 select-none"
+          className="absolute right-[-10%] sm:right-[-2%] md:right-[2%] lg:right-[4%] top-1/2 -translate-y-1/2 w-[250px] h-[250px] sm:w-[340px] sm:h-[340px] md:w-[440px] md:h-[440px] lg:w-[500px] lg:h-[500px] pointer-events-none z-0 opacity-35 md:opacity-55 select-none"
           style={{
-            WebkitMaskImage: 'radial-gradient(circle, rgba(0,0,0,1) 54%, rgba(0,0,0,0) 78%)',
-            maskImage: 'radial-gradient(circle, rgba(0,0,0,1) 54%, rgba(0,0,0,0) 78%)',
+            WebkitMaskImage: 'radial-gradient(circle, rgba(0,0,0,1) 48%, rgba(0,0,0,0) 76%)',
+            maskImage: 'radial-gradient(circle, rgba(0,0,0,1) 48%, rgba(0,0,0,0) 76%)',
           }}
         >
           <canvas ref={canvasRef} className="w-full h-full block" />
