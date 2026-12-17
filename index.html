@@ -78,6 +78,9 @@
   <!-- Babel Standalone for JSX compilation in browser -->
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
 
+  <!-- Three.js CDN (3D WebGL Globe di Hero) -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+
   <style>
     :root {
       color-scheme: dark;
@@ -932,6 +935,426 @@
       );
     }
 
+    // --- COMPONENT: AURORA 3D GLOBE ---
+    function AuroraGlobe() {
+      const containerRef = useRef(null);
+      const canvasRef    = useRef(null);
+      const labelRef     = useRef(null);
+      const [webglFailed, setWebglFailed] = useState(false);
+
+      useEffect(() => {
+        const container = containerRef.current;
+        const canvas    = canvasRef.current;
+        if (!container || !canvas || typeof window.THREE === 'undefined') {
+          setWebglFailed(true);
+          return;
+        }
+
+        const THREE = window.THREE;
+        const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        // Cek dukungan WebGL sebelum inisialisasi
+        try {
+          const gl = canvas.getContext('webgl', { alpha: true }) || canvas.getContext('experimental-webgl', { alpha: true });
+          if (!gl) {
+            setWebglFailed(true);
+            return;
+          }
+        } catch (e) {
+          setWebglFailed(true);
+          return;
+        }
+
+        let renderer;
+        try {
+          renderer = new THREE.WebGLRenderer({
+            canvas,
+            alpha: true,
+            antialias: true,
+            powerPreference: 'low-power',
+          });
+        } catch (e) {
+          setWebglFailed(true);
+          return;
+        }
+
+        renderer.setClearColor(0x000000, 0);
+
+        const scene  = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 100);
+        camera.position.set(0, 0.15, 3.35);
+
+        const updateSize = () => {
+          const rect = container.getBoundingClientRect();
+          const size = Math.max(180, Math.round(Math.min(rect.width, rect.height) || 320));
+          const isMobile = window.innerWidth < 768;
+          const dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1 : 1.5);
+          renderer.setPixelRatio(dpr);
+          renderer.setSize(size, size, false);
+          camera.aspect = 1;
+          camera.updateProjectionMatrix();
+          return size;
+        };
+
+        let currentSize = updateSize();
+
+        // Grup utama yang berputar
+        const globeGroup = new THREE.Group();
+        // Arahkan Kalimantan (bujur 114 BT) menghadap kamera di awal
+        globeGroup.rotation.y = 2.68;
+        globeGroup.rotation.x = 0.18;
+        scene.add(globeGroup);
+
+        // 1. Bola dasar globe (hijau gelap / teal / navy + Fresnel glow tepi)
+        const sphereGeo = new THREE.SphereGeometry(1, 48, 48);
+        const sphereMat = new THREE.ShaderMaterial({
+          uniforms: {
+            uCoreColor:    { value: new THREE.Color('#041711') },
+            uMidColor:     { value: new THREE.Color('#072c22') },
+            uEmeraldGlow:  { value: new THREE.Color('#10b981') },
+            uPurpleAurora: { value: new THREE.Color('#8b5cf6') },
+          },
+          vertexShader: `
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
+            varying vec3 vPos;
+            void main() {
+              vPos = position;
+              vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+              vNormal = normalize(normalMatrix * normal);
+              vViewDir = normalize(-mvPos.xyz);
+              gl_Position = projectionMatrix * mvPos;
+            }
+          `,
+          fragmentShader: `
+            uniform vec3 uCoreColor;
+            uniform vec3 uMidColor;
+            uniform vec3 uEmeraldGlow;
+            uniform vec3 uPurpleAurora;
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
+            varying vec3 vPos;
+            void main() {
+              float fresnel = pow(1.0 - max(dot(vNormal, vViewDir), 0.0), 2.6);
+              float auroraBand = smoothstep(-0.2, 0.85, vPos.y) * 0.65 + 0.35;
+              vec3 base = mix(uCoreColor, uMidColor, smoothstep(-1.0, 1.0, vPos.y) * 0.65);
+              vec3 rimColor = mix(uEmeraldGlow, uPurpleAurora, auroraBand * 0.55);
+              vec3 color = mix(base, rimColor, fresnel * 0.85);
+              gl_FragColor = vec4(color, 0.94);
+            }
+          `,
+          transparent: true,
+        });
+        const globeMesh = new THREE.Mesh(sphereGeo, sphereMat);
+        globeGroup.add(globeMesh);
+
+        // 2. Halo atmosfer luar (#10b981 + #8b5cf6 halus di tepi)
+        const atmoGeo = new THREE.SphereGeometry(1.13, 40, 40);
+        const atmoMat = new THREE.ShaderMaterial({
+          uniforms: {
+            uEmerald: { value: new THREE.Color('#10b981') },
+            uPurple:  { value: new THREE.Color('#8b5cf6') },
+          },
+          vertexShader: `
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
+            varying vec3 vLocal;
+            void main() {
+              vLocal = position;
+              vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+              vNormal = normalize(normalMatrix * normal);
+              vViewDir = normalize(-mvPos.xyz);
+              gl_Position = projectionMatrix * mvPos;
+            }
+          `,
+          fragmentShader: `
+            uniform vec3 uEmerald;
+            uniform vec3 uPurple;
+            varying vec3 vNormal;
+            varying vec3 vViewDir;
+            varying vec3 vLocal;
+            void main() {
+              float rim = pow(0.62 - max(dot(vNormal, vViewDir), 0.0), 3.2);
+              rim = clamp(rim, 0.0, 1.0);
+              float purpleMix = smoothstep(-0.3, 0.9, vLocal.y) * 0.5;
+              vec3 col = mix(uEmerald, uPurple, purpleMix);
+              gl_FragColor = vec4(col, rim * 0.42);
+            }
+          `,
+          side: THREE.BackSide,
+          blending: THREE.AdditiveBlending,
+          transparent: true,
+          depthWrite: false,
+        });
+        const atmoMesh = new THREE.Mesh(atmoGeo, atmoMat);
+        globeGroup.add(atmoMesh);
+
+        // 3. Garis lintang & bujur transparansi rendah
+        const gridPositions = [];
+        const gridR = 1.003;
+        const segments = 64;
+        // Lintang
+        [-60, -30, 0, 30, 60].forEach(lat => {
+          const phi = (90 - lat) * (Math.PI / 180);
+          const y   = gridR * Math.cos(phi);
+          const r   = gridR * Math.sin(phi);
+          for (let i = 0; i < segments; i++) {
+            const a1 = (i / segments) * Math.PI * 2;
+            const a2 = ((i + 1) / segments) * Math.PI * 2;
+            gridPositions.push(
+              r * Math.cos(a1), y, r * Math.sin(a1),
+              r * Math.cos(a2), y, r * Math.sin(a2)
+            );
+          }
+        });
+        // Bujur
+        for (let lon = 0; lon < 360; lon += 30) {
+          const theta = lon * (Math.PI / 180);
+          for (let i = 0; i < segments; i++) {
+            const p1 = (i / segments) * Math.PI;
+            const p2 = ((i + 1) / segments) * Math.PI;
+            gridPositions.push(
+              gridR * Math.sin(p1) * Math.cos(theta), gridR * Math.cos(p1), gridR * Math.sin(p1) * Math.sin(theta),
+              gridR * Math.sin(p2) * Math.cos(theta), gridR * Math.cos(p2), gridR * Math.sin(p2) * Math.sin(theta)
+            );
+          }
+        }
+        const gridGeo = new THREE.BufferGeometry();
+        gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(gridPositions, 3));
+        const gridMat = new THREE.LineBasicMaterial({
+          color: '#10b981',
+          transparent: true,
+          opacity: 0.13,
+        });
+        const gridLines = new THREE.LineSegments(gridGeo, gridMat);
+        globeGroup.add(gridLines);
+
+        // 4. Sedikit titik cahaya di permukaan
+        const dotCount = 200;
+        const dotPos   = new Float32Array(dotCount * 3);
+        const dotCol   = new Float32Array(dotCount * 3);
+        const cEmerald = new THREE.Color('#10b981');
+        const cPurple  = new THREE.Color('#8b5cf6');
+        for (let i = 0; i < dotCount; i++) {
+          // Distribusi Fibonacci sphere yang merata
+          const y   = 1 - (i / (dotCount - 1)) * 2;
+          const rad = Math.sqrt(1 - y * y);
+          const phi = i * 2.399963229728653;
+          const r   = 1.006;
+          dotPos[i * 3]     = Math.cos(phi) * rad * r;
+          dotPos[i * 3 + 1] = y * r;
+          dotPos[i * 3 + 2] = Math.sin(phi) * rad * r;
+          const c = i % 4 === 0 ? cPurple : cEmerald;
+          dotCol[i * 3]     = c.r;
+          dotCol[i * 3 + 1] = c.g;
+          dotCol[i * 3 + 2] = c.b;
+        }
+        const dotGeo = new THREE.BufferGeometry();
+        dotGeo.setAttribute('position', new THREE.BufferAttribute(dotPos, 3));
+        dotGeo.setAttribute('color', new THREE.BufferAttribute(dotCol, 3));
+        const dotMat = new THREE.PointsMaterial({
+          size: 0.018,
+          vertexColors: true,
+          transparent: true,
+          opacity: 0.5,
+        });
+        const dotPoints = new THREE.Points(dotGeo, dotMat);
+        globeGroup.add(dotPoints);
+
+        // 5. Marker Pulau Kalimantan (-1, 114)
+        const latLonToVec3 = (lat, lon, r) => {
+          const phi   = (90 - lat) * (Math.PI / 180);
+          const theta = (lon + 180) * (Math.PI / 180);
+          return new THREE.Vector3(
+            -r * Math.sin(phi) * Math.cos(theta),
+             r * Math.cos(phi),
+             r * Math.sin(phi) * Math.sin(theta)
+          );
+        };
+        const markerPos    = latLonToVec3(-1, 114, 1.015);
+        const markerGeo    = new THREE.SphereGeometry(0.025, 16, 16);
+        const markerMat    = new THREE.MeshBasicMaterial({ color: '#10b981' });
+        const markerMesh   = new THREE.Mesh(markerGeo, markerMat);
+        markerMesh.position.copy(markerPos);
+        globeGroup.add(markerMesh);
+
+        // Cincin pulse di sekitar marker
+        const pulseGeo  = new THREE.RingGeometry(0.03, 0.048, 32);
+        const pulseMat  = new THREE.MeshBasicMaterial({
+          color: '#10b981',
+          transparent: true,
+          opacity: 0.75,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const pulseMesh = new THREE.Mesh(pulseGeo, pulseMat);
+        pulseMesh.position.copy(markerPos);
+        pulseMesh.lookAt(markerPos.clone().multiplyScalar(2));
+        globeGroup.add(pulseMesh);
+
+        // State animasi & visibilitas
+        let isVisible    = true;
+        let isTabActive  = !document.hidden;
+        let rafId        = null;
+        let targetTiltX  = 0;
+        let targetTiltY  = 0;
+        let currentTiltX = 0;
+        let currentTiltY = 0;
+        let baseRotY     = globeGroup.rotation.y;
+        const startTime  = performance.now();
+
+        const worldPos   = new THREE.Vector3();
+        const projVec    = new THREE.Vector3();
+        const camDir     = new THREE.Vector3();
+        const normalVec  = new THREE.Vector3();
+
+        const updateLabel = () => {
+          const labelEl = labelRef.current;
+          if (!labelEl) return;
+          markerMesh.getWorldPosition(worldPos);
+          normalVec.copy(worldPos).normalize();
+          camDir.copy(camera.position).sub(worldPos).normalize();
+          const facing = normalVec.dot(camDir);
+          if (facing <= 0.14) {
+            labelEl.style.opacity = '0';
+            return;
+          }
+          projVec.copy(worldPos).project(camera);
+          const x = (projVec.x * 0.5 + 0.5) * currentSize;
+          const y = (-projVec.y * 0.5 + 0.5) * currentSize;
+          const fade = Math.min(1, (facing - 0.14) / 0.3);
+          labelEl.style.transform = `translate3d(${x.toFixed(1)}px, ${(y - 14).toFixed(1)}px, 0) translate(-50%, -100%)`;
+          labelEl.style.opacity = fade.toFixed(3);
+        };
+
+        const renderFrame = (now) => {
+          if (!isVisible || !isTabActive) {
+            rafId = null;
+            return;
+          }
+          const t = (now - startTime) * 0.001;
+
+          if (!prefersReduced) {
+            baseRotY += 0.0016;
+            currentTiltX += (targetTiltX - currentTiltX) * 0.04;
+            currentTiltY += (targetTiltY - currentTiltY) * 0.04;
+            globeGroup.rotation.y = baseRotY + currentTiltY;
+            globeGroup.rotation.x = 0.18 + currentTiltX;
+            globeGroup.position.y = Math.sin(t * 0.9) * 0.03;
+
+            const pulsePhase = (t * 0.65) % 1;
+            const pulseScale = 1 + pulsePhase * 1.9;
+            pulseMesh.scale.set(pulseScale, pulseScale, 1);
+            pulseMat.opacity = (1 - pulsePhase) * 0.75;
+          }
+
+          globeGroup.updateMatrixWorld(true);
+          updateLabel();
+          renderer.render(scene, camera);
+
+          if (!prefersReduced) {
+            rafId = requestAnimationFrame(renderFrame);
+          } else {
+            rafId = null;
+          }
+        };
+
+        const startLoop = () => {
+          if (rafId === null && isVisible && isTabActive) {
+            rafId = requestAnimationFrame(renderFrame);
+          }
+        };
+
+        const handleMouseMove = (e) => {
+          if (prefersReduced) return;
+          const nx = (e.clientX / window.innerWidth) * 2 - 1;
+          const ny = (e.clientY / window.innerHeight) * 2 - 1;
+          targetTiltY = Math.max(-0.12, Math.min(0.12, nx * 0.1));
+          targetTiltX = Math.max(-0.10, Math.min(0.10, ny * 0.08));
+        };
+
+        const handleVisibility = () => {
+          isTabActive = !document.hidden;
+          if (isTabActive) startLoop();
+        };
+
+        const handleResize = () => {
+          currentSize = updateSize();
+          if (prefersReduced) {
+            globeGroup.updateMatrixWorld(true);
+            updateLabel();
+            renderer.render(scene, camera);
+          }
+        };
+
+        const observer = new IntersectionObserver(
+          ([entry]) => {
+            isVisible = entry.isIntersecting;
+            if (isVisible) startLoop();
+          },
+          { threshold: 0.05 }
+        );
+        observer.observe(container);
+
+        window.addEventListener('mousemove', handleMouseMove, { passive: true });
+        window.addEventListener('resize', handleResize);
+        document.addEventListener('visibilitychange', handleVisibility);
+
+        // Render frame pertama (statis bila prefers-reduced-motion, atau mulai loop)
+        if (prefersReduced) {
+          globeGroup.updateMatrixWorld(true);
+          updateLabel();
+          renderer.render(scene, camera);
+        } else {
+          startLoop();
+        }
+
+        return () => {
+          if (rafId !== null) cancelAnimationFrame(rafId);
+          observer.disconnect();
+          window.removeEventListener('mousemove', handleMouseMove);
+          window.removeEventListener('resize', handleResize);
+          document.removeEventListener('visibilitychange', handleVisibility);
+          sphereGeo.dispose();
+          sphereMat.dispose();
+          atmoGeo.dispose();
+          atmoMat.dispose();
+          gridGeo.dispose();
+          gridMat.dispose();
+          dotGeo.dispose();
+          dotMat.dispose();
+          markerGeo.dispose();
+          markerMat.dispose();
+          pulseGeo.dispose();
+          pulseMat.dispose();
+          renderer.dispose();
+        };
+      }, []);
+
+      if (webglFailed) return null;
+
+      return (
+        <div
+          ref={containerRef}
+          aria-hidden="true"
+          className="absolute right-[-10%] sm:right-[-2%] md:right-[2%] lg:right-[4%] top-1/2 -translate-y-1/2 w-[250px] h-[250px] sm:w-[340px] sm:h-[340px] md:w-[440px] md:h-[440px] lg:w-[500px] lg:h-[500px] pointer-events-none z-0 opacity-40 md:opacity-65 select-none"
+          style={{
+            WebkitMaskImage: 'radial-gradient(circle, rgba(0,0,0,1) 54%, rgba(0,0,0,0) 78%)',
+            maskImage: 'radial-gradient(circle, rgba(0,0,0,1) 54%, rgba(0,0,0,0) 78%)',
+          }}
+        >
+          <canvas ref={canvasRef} className="w-full h-full block" />
+          <div
+            ref={labelRef}
+            className="absolute top-0 left-0 pointer-events-none whitespace-nowrap px-2 py-0.5 rounded-full bg-[#04140d]/85 border border-emerald-500/40 text-emerald-300 text-[10px] md:text-[11px] font-mono tracking-wide shadow-[0_0_12px_rgba(16,185,129,0.25)] transition-opacity duration-200"
+            style={{ opacity: 0 }}
+          >
+            Kalimantan, Indonesia
+          </div>
+        </div>
+      );
+    }
+
     // --- COMPONENT: HERO ---
     function Hero() {
       const [currentRoleIndex, setCurrentRoleIndex] = useState(0);
@@ -987,8 +1410,11 @@
             }}
           />
 
+          {/* 3D Aurora Globe Background (sisi kanan, di bawah teks & tombol) */}
+          <AuroraGlobe />
+
           {/* Availability Badge */}
-          <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#05140d]/80 border border-emerald-500/30 text-emerald-300 text-xs md:text-sm font-medium mb-6 shadow-[0_0_20px_rgba(16,185,129,0.2)] backdrop-blur-md">
+          <div className="relative z-10 inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#05140d]/80 border border-emerald-500/30 text-emerald-300 text-xs md:text-sm font-medium mb-6 shadow-[0_0_20px_rgba(16,185,129,0.2)] backdrop-blur-md">
             <span className="relative flex h-2.5 w-2.5">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
               <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
@@ -998,7 +1424,7 @@
           </div>
 
           {/* Big Name */}
-          <h1 className="text-4xl sm:text-6xl md:text-7xl lg:text-8xl font-black tracking-tight text-white mb-4">
+          <h1 className="relative z-10 text-4xl sm:text-6xl md:text-7xl lg:text-8xl font-black tracking-tight text-white mb-4">
             <span className="block text-gray-200 text-lg sm:text-2xl md:text-3xl font-light mb-2 tracking-normal opacity-90">
               Hello World, Saya
             </span>
@@ -1008,7 +1434,7 @@
           </h1>
 
           {/* Animated Typewriter Title with Blinking Cursor */}
-          <div className="h-12 md:h-16 flex items-center justify-center text-xl sm:text-3xl md:text-4xl font-semibold mb-6">
+          <div className="relative z-10 h-12 md:h-16 flex items-center justify-center text-xl sm:text-3xl md:text-4xl font-semibold mb-6">
             <span className="text-gray-300 mr-2 sm:mr-3 font-normal">
               {personalInfo.rolePrefix}
             </span>
@@ -1019,7 +1445,7 @@
           </div>
 
           {/* Bio text */}
-          <p className="max-w-3xl text-gray-300/90 text-sm sm:text-base md:text-lg font-light leading-relaxed mb-10 px-4">
+          <p className="relative z-10 max-w-3xl text-gray-300/90 text-sm sm:text-base md:text-lg font-light leading-relaxed mb-10 px-4">
             {personalInfo.bioShort}
           </p>
 
