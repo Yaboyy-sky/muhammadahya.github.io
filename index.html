@@ -385,6 +385,17 @@
         liveDemo: "#",
         github: "https://github.com/Yaboyy-sky",
         featured: true
+      },
+      {
+        id: 7,
+        title: "Panduan Alur Laporan Toko",
+        category: "Web",
+        description: "Panduan interaktif alur laporan harian toko, lengkap dengan checklist, animasi, dan karakter pemandu.",
+        image: "laporan.jpg",
+        tags: ["React", "TailwindCSS", "Animation", "GitHubPages"],
+        liveDemo: "https://yaboyy-sky.github.io/laporan-kerja-/",
+        github: "https://github.com/Yaboyy-sky/laporan-kerja-",
+        featured: true
       }
     ];
 
@@ -3717,7 +3728,7 @@
       const [activeCertificate, setActiveCertificate] = useState(null);
       const [hoveredTech, setHoveredTech] = useState(null);
 
-      const categories = ['All', 'Instrumentation', 'Electrical', 'Photo & Video Editing'];
+      const categories = ['All', 'Instrumentation', 'Electrical', 'Photo & Video Editing', 'Web'];
       const filteredProjects = selectedCategory === 'All'
         ? projectsData
         : projectsData.filter((p) => p.category === selectedCategory);
