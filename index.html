@@ -1622,7 +1622,7 @@
           <AuroraGlobe />
 
           {/* Availability Badge */}
-          <div className="relative z-10 inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#05140d]/80 border border-emerald-500/30 text-emerald-300 text-xs md:text-sm font-medium mb-6 shadow-[0_0_20px_rgba(16,185,129,0.2)] backdrop-blur-md">
+          <div className="relative z-10 inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-[#05140d]/80 border border-emerald-500/30 text-emerald-300 text-xs md:text-sm font-medium mb-7 shadow-[0_0_20px_rgba(16,185,129,0.2)] backdrop-blur-md">
             <span className="relative flex h-2.5 w-2.5">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
               <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
@@ -1632,10 +1632,7 @@
           </div>
 
           {/* Big Name */}
-          <h1 className="relative z-10 text-4xl sm:text-6xl md:text-7xl lg:text-8xl font-black tracking-tight text-white mb-4">
-            <span className="block text-gray-200 text-lg sm:text-2xl md:text-3xl font-light mb-2 tracking-normal opacity-90">
-              Hello World, Saya
-            </span>
+          <h1 className="relative z-10 text-4xl sm:text-6xl md:text-7xl lg:text-8xl font-black tracking-tight text-white mb-5">
             <span className="aurora-gradient-text drop-shadow-[0_0_35px_rgba(16,185,129,0.35)]">
               {personalInfo.name}
             </span>
@@ -1658,7 +1655,7 @@
           </p>
 
           {/* Glowing CTA Buttons */}
-          <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-6 z-10">
+          <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-6 z-10 mb-6 md:mb-8">
             <button
               onClick={() => scrollTo('portfolio')}
               className="group relative px-7 py-3.5 rounded-xl font-semibold text-sm sm:text-base text-white overflow-hidden transition-all duration-300 transform hover:-translate-y-1 active:translate-y-0"
@@ -1680,12 +1677,6 @@
                 Hubungi Saya
               </span>
             </button>
-          </div>
-
-          {/* Terminal Snippet */}
-          <div className="mt-14 inline-flex items-center gap-3 px-4 py-2 rounded-lg bg-black/40 border border-emerald-950/80 text-xs font-mono text-gray-400 backdrop-blur-sm">
-            <span className="text-emerald-400 font-bold">&gt;_</span>
-            <span className="text-emerald-400">git commit</span> -m "feat: ignite aurora portfolio"
           </div>
 
           {/* Scroll Down Indicator */}
